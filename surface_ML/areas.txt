@@ -1,0 +1,11 @@
+# Areas for the surface_ML area pipeline (scripts/area/*.py). One area per line:
+#   name  x/y/z [x/y/z ...]  [key=value ...]
+# x and y may be ranges (301-305/201-203/9). z <= 9 is split into z9 tiles (how the roads DB stores them);
+# z > 9 is cut out of its z9 parent. Results land in $SURFACE_ML_DATA/area/results/<x>_<y>_<z>/.
+# poly:<path> (relative to $SURFACE_ML_DATA) takes every z9 tile the osmosis .poly touches, roads outside it dropped.
+
+cyprus        301-305/201-203/9          # the whole island, incl. the north; sea-only tiles have no roads
+leipzig       273/170/9
+leipzig_test  4377/2730/13               # ~3 km square in central Leipzig, for quick end-to-end tests
+dammam        5234-5237/3472-3474/13     # Dammam, Saudi Arabia: >= 5 km around 26.35865, 50.10013 (~17 x 13 km)
+us            poly:osm/us.poly             # 50 states (Geofabrik outline, no territories); Esri only, NAIP blend later
