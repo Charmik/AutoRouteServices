@@ -1075,7 +1075,11 @@ function BikeCommon.make_profile(cfg)
         result.backward_speed = 16
       end
       data.way_type_allows_pushing = true
-    elseif tracktype and profile.tracktype_speeds[tracktype] then
+    -- Only real highways: a non-highway object carrying a tracktype (man_made=cutline firebreak, man_made=heap)
+    -- passes the man_made routability gate in handle_bicycle_tags, and grade2 rides at the TOP gravel speed —
+    -- Cyprus firebreak way 1258711060 was routed as prime gravel while the compact tiles (highways only) had
+    -- no data for it. Without a highway it falls through to speed 0.
+    elseif tracktype and profile.tracktype_speeds[tracktype] and data.highway and data.highway ~= '' then
       result.forward_speed = speed
       result.backward_speed = speed
       data.way_type_allows_pushing = true
