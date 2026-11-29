@@ -3,16 +3,18 @@ set -x
 #sudo apt-get install -y osmium-tool
 
 # Parse arguments
-# $1 (required): part1, part2, part3, or both (both = all 3 parts of the profile)
+# $1 (required): part1..part4, or both (both = all parts of the profile; part4 exists for walk only)
 # $2 (required): mld or ch - which OSRM algorithm to build
 # $3 (optional): full - when provided, download files and run osmium + ModifyOsmWays
-# --profile road|gravel (required, may appear anywhere): which bike profile to build
+# --profile road|gravel|walk (required, may appear anywhere): which profile to build
 #
-# Part layout (both profiles have 3 parts, but NOT the same geography - the backend maps
-# continents to parts per profile: RoadPart / GravelPart in AutoRoute routing/osrm/geo):
+# Part layout (NOT the same geography per profile - the backend maps continents to parts per profile:
+# RoadPart / GravelPart / WalkPart in AutoRoute routing/osrm/geo):
 #   road  : part1 = europe+asia, part2 = north-america+south-america+australia-oceania, part3 = africa
 #   gravel: part1 = europe+asia, part2 = north-america, part3 = africa+south-america+australia-oceania
-# Prod serves part1+part2 from shared memory (create_shared_mem.sh) and part3 with --mmap.
+#   walk  : part1 = europe, part2 = asia, part3 = north-america, part4 = africa+south-america+australia-oceania
+# Prod serves road/gravel part1+part2 from shared memory (create_shared_mem.sh) and part3 with --mmap. Walk (template
+# app-prod-walk.properties): all 4 parts with mmap, no shared memory.
 # Rebuild all parts together ("both"): parts of different layouts don't fit together.
 
 #/home/charm/disk/osrm-backend/build/osrm-contract -t 12 planet-part1-modified.osrm --segment-speed-file /home/charm/disk/traffic_dumps/traffic_final_gravel.csv
@@ -40,11 +42,11 @@ done
 set -- "${POSITIONAL[@]}"
 
 if [ -z "$1" ] || [ -z "$2" ] || [ -z "$PROFILE" ]; then
-    echo "Usage: $0 <part1|part2|part3|both> <mld|ch> [full] --profile <road|gravel>"
-    echo "  part1|part2|part3|both - which parts to process (required; both = all 3 parts)"
+    echo "Usage: $0 <part1|part2|part3|part4|both> <mld|ch> [full] --profile <road|gravel|walk>"
+    echo "  part1..part4|both - which parts to process (required; both = all parts, part4 is walk only)"
     echo "  mld|ch - OSRM algorithm: mld (partition+customize) or ch (contract) (required)"
     echo "  full - download files and run osmium + ModifyOsmWays (optional)"
-    echo "  --profile road|gravel - bike profile to build (required)"
+    echo "  --profile road|gravel|walk - profile to build (required)"
     exit 1
 fi
 
@@ -62,16 +64,20 @@ if [ -n "$FULL_MODE" ] && [ "$FULL_MODE" != "full" ]; then
     exit 1
 fi
 
-if [ "$PROFILE" != "road" ] && [ "$PROFILE" != "gravel" ]; then
-    echo "Error: --profile must be 'road' or 'gravel'"
+if [ "$PROFILE" != "road" ] && [ "$PROFILE" != "gravel" ] && [ "$PROFILE" != "walk" ]; then
+    echo "Error: --profile must be 'road', 'gravel' or 'walk'"
     exit 1
 fi
 
-# Both profiles split the planet in 3 parts (layouts differ, see PART_REGIONS below).
-NUM_PARTS=3
+# road and gravel split the planet in 3 parts, walk in 4 (layouts differ, see PART_REGIONS below).
+if [ "$PROFILE" = "walk" ]; then
+    NUM_PARTS=4
+else
+    NUM_PARTS=3
+fi
 
-if [ "$PART" != "part1" ] && [ "$PART" != "part2" ] && [ "$PART" != "part3" ] && [ "$PART" != "both" ]; then
-    echo "Error: first argument must be 'part1', 'part2', 'part3', or 'both'"
+if [ "$PART" != "part1" ] && [ "$PART" != "part2" ] && [ "$PART" != "part3" ] && [ "$PART" != "part4" ] && [ "$PART" != "both" ]; then
+    echo "Error: first argument must be 'part1', 'part2', 'part3', 'part4', or 'both'"
     exit 1
 fi
 
@@ -82,7 +88,22 @@ fi
 #   PART_MIN_GB[i]          - min size of the merged pbf
 #   PART_MODIFIED_MIN_GB[i] - min size of the pbf after ModifyOsmWays
 #   PART_MEM[i]             - MemoryMax for osrm-routed
-if [ "$PROFILE" = "gravel" ]; then
+if [ "$PROFILE" = "walk" ]; then
+    LUA_FILE="foot.lua"
+    TRAFFIC_CSV="$HOME/disk/traffic_dumps/traffic_final_walk.csv"
+    ROUTED_PORT=8009
+    # The gravel layout with europe and asia apart: the foot graph keeps every footway/path, so europe+asia would not
+    # fit in one part. part3/part4 are the gravel part2/part3 regions, so their pbf thresholds are gravel's; the
+    # europe/asia thresholds split gravel's europe+asia ones (~70/30). Never built on the planet yet, so the sizes and
+    # memory limits are unverified guesses (planet walk hosting is still an open question).
+    PART_REGIONS[1]="europe-latest.osm.pbf"
+    PART_REGIONS[2]="asia-latest.osm.pbf"
+    PART_REGIONS[3]="north-america-latest.osm.pbf"
+    PART_REGIONS[4]="africa-latest.osm.pbf south-america-latest.osm.pbf australia-oceania-latest.osm.pbf"
+    PART_MIN_GB=(_ 28 12 12 8)
+    PART_MODIFIED_MIN_GB=(_ 38 16 15 10)
+    PART_MEM=(_ 130G 60G 60G 55G)
+elif [ "$PROFILE" = "gravel" ]; then
     LUA_FILE="gravel.lua"
     TRAFFIC_CSV="$HOME/disk/traffic_dumps/traffic_final_gravel.csv"
     ROUTED_PORT=8004
@@ -276,7 +297,16 @@ process_part() {
 #        fi
         ~/disk/osrm-backend/build/osrm-customize -t $(nproc) ${osrm_file} $CUSTOMIZE_ARGS || { echo "osrm-customize part${part_num} failed - do NOT re-run on this dir, restore first: rm -rf $part_dir && cp -a $EXTRACT_DIR/part${part_num} $BASE_DIR/"; telegram-send "osrm-customize part${part_num} failed $(hostname)"; exit 1; }
     else
+        if [ "$PROFILE" = "walk" ]; then
+            # Walk is served with mmap from disk (no RAM for shared memory). osrm-partition renumbers the graph by
+            # area, so one query reads 2-8x fewer pages of .hsgr/.ebg_nodes from disk; routes keep the same weight
+            # (reports/CH graph layout with osrm-partition.md). Must run before osrm-contract (it deletes any .hsgr).
+            ~/disk/osrm-backend/build/osrm-partition -t $(nproc) ${osrm_file} || { echo "osrm-partition part${part_num} failed"; telegram-send "osrm-partition part${part_num} failed $(hostname)"; exit 1; }
+        fi
         ~/disk/osrm-backend/build/osrm-contract -t $(nproc) ${osrm_file} --segment-speed-file "$TRAFFIC_CSV" || { echo "osrm-contract part${part_num} failed - do NOT re-run on this dir, restore first: rm -rf $part_dir && cp -a $EXTRACT_DIR/part${part_num} $BASE_DIR/"; telegram-send "osrm-contract part${part_num} failed $(hostname)"; exit 1; }
+        # MLD-only partition output, unused by CH. OsrmLib.detectAlgorithm picks MLD when a .cells file exists, so
+        # leaving it would make the backend load this CH graph as MLD and fail.
+        rm -f *.osrm.cells *.osrm.partition
     fi
     rm *.osrm.ebg *.osrm.cnbg *.osrm.cnbg_to_ebg *.osrm.enw *.osrm.turn_penalties_index *.osrm.restrictions
     telegram-send "Part ${part_num} $ALGORITHM $PROFILE finished $(hostname)"

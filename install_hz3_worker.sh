@@ -41,10 +41,27 @@ install -m 644 "$unit" /home/charm/.config/systemd/user/autoroute.service
 for u in ci-worker-sync.service ci-worker-sync.timer; do
     install -m 644 "$here/$u" "/home/charm/.config/systemd/user/$u"
 done
+# continuous profiler (profiler/): the same scripts as on hz4/hz5, but as user units (no sudo here) and no nginx:
+# flamegraphs on :8400. Profiles the worker only, not a use-hz3 benchmark JVM, which also runs AutoRoute.jar.
+prof="$(cd "$(dirname "$0")" && pwd)/profiler"
+chmod +x "$prof"/bin/*.sh "$prof"/bin/auth_server.py
+mkdir -p /home/charm/disk/profiler
+if [ ! -f /home/charm/disk/profiler/web.env ]; then
+    printf 'PROFILER_USER=charm\nPROFILER_PASS=charmik\n' > /home/charm/disk/profiler/web.env
+    chmod 600 /home/charm/disk/profiler/web.env
+fi
+for u in continuous-profiler.service profiler-web.service; do
+    sed -e '/^User=/d' -e 's/^WantedBy=multi-user.target/WantedBy=default.target/' "$prof/systemd/$u" \
+        > "/home/charm/.config/systemd/user/$u"
+done
+sed -i 's#^\[Service\]$#[Service]\nEnvironment=JVM_PATTERN=app.property.file=/home/charm/data/AutoRoute/app.properties#' \
+    /home/charm/.config/systemd/user/continuous-profiler.service
+
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 if systemctl --user daemon-reload; then
-    systemctl --user enable --now ci-worker-sync.timer
-    echo "user units installed, ci-worker-sync.timer running"
+    systemctl --user enable --now ci-worker-sync.timer continuous-profiler.service profiler-web.service
+    systemctl --user restart continuous-profiler.service profiler-web.service
+    echo "user units installed, ci-worker-sync.timer + profiler running (flamegraphs on :8400)"
 else
     echo "WARN: no user manager (linger off?)"
 fi

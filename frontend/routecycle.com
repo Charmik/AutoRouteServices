@@ -127,7 +127,7 @@ server {
         proxy_pass_request_headers on;
     }
 
-    # Walk: the walk host runs the same JAR with routing.service.osrm.data.profile=walk (app-prod-walk.properties).
+    # Walk: the walk host runs the same JAR with routing.service.walk=osrm-split (app-prod-walk.properties).
     # location /api/walk/v1 {
     #     proxy_pass http://routecycle_walk/api/v1;
     #     proxy_set_header Host $host;
