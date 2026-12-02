@@ -20,11 +20,13 @@
     Stop / resume: Ctrl-C, SIGTERM or touching $SURFACE_ML_DATA/area/STOP stops new roads from starting;
     roads in flight (at most --threads) finish or are redone on the next run. Every file write is atomic.
 
-    Not spamming the server: one shared token bucket (--rps requests/s over all threads). On 403/429/503 every
+    Not spamming the server: one shared token bucket (--rps requests/s over all threads). On 503 every
     thread pauses (Retry-After, else exponential backoff with jitter, max 5 min) and the rate is halved,
     then grows back slowly (+1% of --rps per 100 successes). The run stops if --max-fail-streak roads
     in a row fail. Esri's CDN does not send 429: ~650 req/s got the IP blocked with 403 for days (2026-11-23),
     so --rps is capped at MAX_RPS = 200 and only one download.py runs per machine (download.lock).
+    403 or 429 = blocked: the first one stops the whole run at once (no retry, no new request from any
+    thread; exit code 3), since retrying a block only makes it worse. Rerun later to resume.
 
     Proxies: every request goes through the proxies in scripts/proxies.txt, round-robin, one proxy per request
     (a retry goes to the next proxy); the script exits if the file is missing. A line is host:port,
@@ -64,6 +66,12 @@ MAX_RPS = 200     # hard cap, whatever --rps says: ~570 req/s for 7 h got the IP
 PROXY_FILE = pathlib.Path(__file__).resolve().parent.parent / 'proxies.txt'
 _proxy_lock = threading.Lock()
 _proxy_cycle = None     # round-robin over the proxy list, one step per request; None = direct
+BLOCKED = threading.Event()     # set on the first 403/429: every thread stops sending
+_stopper = None     # the run's C.Stopper, so a block also stops the tile/road loops
+
+
+class Blocked(RuntimeError):
+    pass
 
 
 class Limiter:
@@ -155,11 +163,25 @@ def next_proxy():
 
 def get(url, lim: Limiter, **kw):
     for attempt in range(RETRIES):
+        if BLOCKED.is_set():
+            raise Blocked('stopped: the server blocked us')
         lim.acquire()
+        if BLOCKED.is_set():
+            raise Blocked('stopped: the server blocked us')
         try:
-            r = session().get(url, timeout=60, proxies=next_proxy(), **kw)
+            proxies = next_proxy()
+            r = session().get(url, timeout=60, proxies=proxies, **kw)
             lim.stats[f'http_{r.status_code}'] += 1
-            if r.status_code in (403, 429, 503):     # 403: Esri's CDN WAF blocks the IP ("Request blocked")
+            if r.status_code in (403, 429):     # 403: Esri's CDN WAF blocks the IP ("Request blocked"): stop now
+                if not BLOCKED.is_set():
+                    BLOCKED.set()
+                    via = proxies['https'].rsplit('@', 1)[-1] if proxies else 'direct'
+                    lim.log.error('HTTP %s from %s (via %s): %s -- stopping the whole run, no more requests',
+                                  r.status_code, url, via, ' '.join(r.text.split())[:160])
+                    if _stopper is not None:
+                        _stopper.event.set()
+                raise Blocked(f'HTTP {r.status_code}')
+            if r.status_code == 503:
                 lim.throttled(r.status_code, r.headers.get('Retry-After', ''), attempt)
                 continue
             if r.status_code in (500, 502, 504):
@@ -433,7 +455,7 @@ def main():
     ap.add_argument('--threads', type=int, default=3 * os.cpu_count(),
                     help='parallel road downloads (IO-bound, so 3x the CPU threads); on 429 the shared rate limit backs off')
     ap.add_argument('--rps', type=float, default=200,
-                    help=f'max requests/s over all threads (capped at {MAX_RPS}); halved on every 403/429/503, then grows back slowly')
+                    help=f'max requests/s over all threads (capped at {MAX_RPS}); halved on every 503, then grows back slowly; 403/429 stop the run')
     ap.add_argument('--pack-procs', type=int, default=os.cpu_count(), help='parallel cjxl encoders when packing')
     ap.add_argument('--no-jxl', action='store_true', help='pack the original JPEGs (no cjxl)')
     ap.add_argument('--passes', type=int, default=3)
@@ -441,9 +463,11 @@ def main():
     ap.add_argument('--allow-failed-pct', type=float, default=0.5)
     ap.add_argument('--max-fail-streak', type=int, default=200)
     a = ap.parse_args()
+    global _stopper
     log = C.setup_log('download')
     load_proxies(PROXY_FILE, log)
     stop = C.Stopper(log)
+    _stopper = stop
     if not a.no_jxl and not shutil.which('cjxl'):
         sys.exit('cjxl not found: sudo apt install libjxl-tools, or pass --no-jxl')
     if a.rps > MAX_RPS:
@@ -490,6 +514,9 @@ def main():
             and (C.ROADS / f'{C.name(t)}.csv').exists()]
     log.info('finished%s: http %s; tiles not packed yet: %s', ' (stopped)' if stop() else '', dict(lim.stats),
              left or 'none')
+    if BLOCKED.is_set():
+        log.error('stopped because the server answered 403/429 (blocked); rerun later to resume')
+        sys.exit(3)
     sys.exit(130 if stop() else 0 if ok and not left else 1)
 
 
