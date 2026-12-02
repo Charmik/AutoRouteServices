@@ -20,7 +20,9 @@
     for roads already done (no windows or metadata written).
 
     Usage: esri_fetch.py roads.csv out_dir [--workers 12] [--limit N] [--passes 3]
-             [--tile-dir DIR] [--tiles-only] [--shard i/n]
+             [--tile-dir DIR] [--tiles-only] [--shard i/n] [--proxies FILE]
+           --proxies FILE: send requests through these proxies, round-robin one per request
+             (a retry goes to the next proxy); default proxies.txt next to this script, '' = direct.
            --shard i/n: only roads with osm_id % n == i, written to windows.i.csv /
              imagery_meta.i.csv / fetch_errors.i.csv so n processes can share out_dir;
              esri_fetch.py --merge out_dir folds them into windows.csv / imagery_meta.csv.
@@ -30,6 +32,7 @@ import argparse
 import collections
 import sys
 import hashlib
+import itertools
 import io
 import math
 import pathlib
@@ -58,6 +61,9 @@ TILE_DIR = ESRI / 'tiles'
 _stats_lock = threading.Lock()
 STATS = collections.Counter()     # 'http_<code>', 'retry', 'conn_error', 'timeout', 'gave_up'
 RETRIES = 8
+PROXY_FILE = pathlib.Path(__file__).with_name('proxies.txt')
+_proxy_lock = threading.Lock()
+_proxy_cycle = None     # round-robin over the proxy list, one step per request; None = direct
 
 
 def count(key):
@@ -72,11 +78,41 @@ def http():
     return _local.s
 
 
+def load_proxies(path):
+    """ proxies.txt: one proxy per line, host:port, host:port:user:pass (Webshare's download format)
+        or scheme://[user:pass@]host:port; blank lines and # comments skipped """
+    global _proxy_cycle
+
+    def url(l):
+        if '://' in l:
+            return l
+        parts = l.split(':')
+        if len(parts) == 4:
+            host, port, user, pw = parts
+            return f'http://{user}:{pw}@{host}:{port}'
+        return f'http://{l}'
+
+    lines = [l.strip() for l in pathlib.Path(path).read_text().splitlines()]
+    urls = [url(l) for l in lines if l and not l.startswith('#')]
+    if not urls:
+        raise SystemExit(f'no proxies in {path}')
+    _proxy_cycle = itertools.cycle(urls)
+    print(f'using {len(urls)} proxies from {path}, round-robin', flush=True)
+
+
+def next_proxy():
+    if _proxy_cycle is None:
+        return None
+    with _proxy_lock:
+        u = next(_proxy_cycle)
+    return {'http': u, 'https': u}
+
+
 def get(url, **kw):
     for attempt in range(RETRIES):
         wait = min(60, 2 ** attempt) * random.uniform(0.5, 1.5)
         try:
-            r = http().get(url, timeout=60, **kw)
+            r = http().get(url, timeout=60, proxies=next_proxy(), **kw)
             count(f'http_{r.status_code}')
             if r.status_code in (429, 500, 502, 503, 504):
                 ra = r.headers.get('Retry-After', '')
@@ -224,7 +260,12 @@ def main():
     ap.add_argument('--passes', type=int, default=3)
     ap.add_argument('--tile-dir', default=None)
     ap.add_argument('--tiles-only', action='store_true')
+    ap.add_argument('--proxies', default=str(PROXY_FILE) if PROXY_FILE.exists() else '',
+                    help='proxy list file, used round-robin per request (default: proxies.txt next to this script); '
+                         "'' = connect directly")
     args = ap.parse_args()
+    if args.proxies:
+        load_proxies(args.proxies)
     global TILE_DIR
     if args.tile_dir:
         TILE_DIR = pathlib.Path(args.tile_dir)
