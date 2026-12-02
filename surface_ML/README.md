@@ -103,8 +103,8 @@ $P gis_eval.py "$CK" out roads.csv pred.csv --patch-m 30 --threads 8     # add -
   - It's resumable, so rerunning only fetches what's missing.
   - Raw tiles are read from `$E/tiles` when they are already there.
   - `--tiles-only` fills the tile cache without writing windows.
-  - Requests go through `scripts/proxies.txt` round-robin, one proxy per request, when that file exists
-    (`--proxies FILE` for another list, `--proxies ''` to connect directly).
+  - Every request goes through `scripts/proxies.txt` round-robin, one proxy per request (also in
+    `area/download.py`); both scripts exit if the file is missing.
 - **Speed on this 8-core, CPU-only box:**
   - Fetching runs at about 235 roads/s with 7 shards.
   - Prediction runs at about 15 roads/s without TTA, or about 4/s with it.

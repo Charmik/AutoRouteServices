@@ -26,6 +26,10 @@
     in a row fail. Esri's CDN does not send 429: ~650 req/s got the IP blocked with 403 for days (2026-11-23),
     so --rps is capped at MAX_RPS = 200 and only one download.py runs per machine (download.lock).
 
+    Proxies: every request goes through the proxies in scripts/proxies.txt, round-robin, one proxy per request
+    (a retry goes to the next proxy); the script exits if the file is missing. A line is host:port,
+    host:port:user:pass (Webshare's download format) or scheme://[user:pass@]host:port.
+
     Usage: download.py [--only cyprus] [--tile x_y_z] [--threads 24] [--rps 200] [--pack-procs 4] [--no-jxl]
 """
 import argparse
@@ -33,6 +37,7 @@ import fcntl
 import collections
 import hashlib
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -56,6 +61,9 @@ from common import OLD_TILE_CACHE as OLD_CACHE     # noqa: E402
 SOURCE = 'esri'
 RETRIES = 8
 MAX_RPS = 200     # hard cap, whatever --rps says: ~570 req/s for 7 h got the IP blocked (2026-11-23)
+PROXY_FILE = pathlib.Path(__file__).resolve().parent.parent / 'proxies.txt'
+_proxy_lock = threading.Lock()
+_proxy_cycle = None     # round-robin over the proxy list, one step per request; None = direct
 
 
 class Limiter:
@@ -114,11 +122,42 @@ def session():
     return _local.s
 
 
+def load_proxies(path, log):
+    """ one proxy per line: host:port, host:port:user:pass or scheme://[user:pass@]host:port; blank lines and # skipped """
+    global _proxy_cycle
+    if not pathlib.Path(path).exists():
+        sys.exit(f'{path} not found: every request goes through a proxy')
+
+    def url(l):
+        if '://' in l:
+            return l
+        parts = l.split(':')
+        if len(parts) == 4:
+            host, port, user, pw = parts
+            return f'http://{user}:{pw}@{host}:{port}'
+        return f'http://{l}'
+
+    lines = [l.strip() for l in pathlib.Path(path).read_text().splitlines()]
+    urls = [url(l) for l in lines if l and not l.startswith('#')]
+    if not urls:
+        sys.exit(f'no proxies in {path}')
+    _proxy_cycle = itertools.cycle(urls)
+    log.info('using %d proxies from %s, round-robin', len(urls), path)
+
+
+def next_proxy():
+    if _proxy_cycle is None:
+        return None
+    with _proxy_lock:
+        u = next(_proxy_cycle)
+    return {'http': u, 'https': u}
+
+
 def get(url, lim: Limiter, **kw):
     for attempt in range(RETRIES):
         lim.acquire()
         try:
-            r = session().get(url, timeout=60, **kw)
+            r = session().get(url, timeout=60, proxies=next_proxy(), **kw)
             lim.stats[f'http_{r.status_code}'] += 1
             if r.status_code in (403, 429, 503):     # 403: Esri's CDN WAF blocks the IP ("Request blocked")
                 lim.throttled(r.status_code, r.headers.get('Retry-After', ''), attempt)
@@ -403,6 +442,7 @@ def main():
     ap.add_argument('--max-fail-streak', type=int, default=200)
     a = ap.parse_args()
     log = C.setup_log('download')
+    load_proxies(PROXY_FILE, log)
     stop = C.Stopper(log)
     if not a.no_jxl and not shutil.which('cjxl'):
         sys.exit('cjxl not found: sudo apt install libjxl-tools, or pass --no-jxl')

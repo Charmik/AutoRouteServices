@@ -20,9 +20,9 @@
     for roads already done (no windows or metadata written).
 
     Usage: esri_fetch.py roads.csv out_dir [--workers 12] [--limit N] [--passes 3]
-             [--tile-dir DIR] [--tiles-only] [--shard i/n] [--proxies FILE]
-           --proxies FILE: send requests through these proxies, round-robin one per request
-             (a retry goes to the next proxy); default proxies.txt next to this script, '' = direct.
+             [--tile-dir DIR] [--tiles-only] [--shard i/n]
+           Every request goes through the proxies in proxies.txt next to this script, round-robin
+             one per request (a retry goes to the next proxy); the script exits if the file is missing.
            --shard i/n: only roads with osm_id % n == i, written to windows.i.csv /
              imagery_meta.i.csv / fetch_errors.i.csv so n processes can share out_dir;
              esri_fetch.py --merge out_dir folds them into windows.csv / imagery_meta.csv.
@@ -82,6 +82,8 @@ def load_proxies(path):
     """ proxies.txt: one proxy per line, host:port, host:port:user:pass (Webshare's download format)
         or scheme://[user:pass@]host:port; blank lines and # comments skipped """
     global _proxy_cycle
+    if not pathlib.Path(path).exists():
+        raise SystemExit(f'{path} not found: every request goes through a proxy')
 
     def url(l):
         if '://' in l:
@@ -260,12 +262,8 @@ def main():
     ap.add_argument('--passes', type=int, default=3)
     ap.add_argument('--tile-dir', default=None)
     ap.add_argument('--tiles-only', action='store_true')
-    ap.add_argument('--proxies', default=str(PROXY_FILE) if PROXY_FILE.exists() else '',
-                    help='proxy list file, used round-robin per request (default: proxies.txt next to this script); '
-                         "'' = connect directly")
     args = ap.parse_args()
-    if args.proxies:
-        load_proxies(args.proxies)
+    load_proxies(PROXY_FILE)
     global TILE_DIR
     if args.tile_dir:
         TILE_DIR = pathlib.Path(args.tile_dir)
