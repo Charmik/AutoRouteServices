@@ -149,6 +149,30 @@ server {
         proxy_pass_request_headers on;
     }
 
+    # DataFast analytics, proxied so ad blockers that block datafa.st do not drop visits
+    # (https://datafa.st/docs/nginx-proxy). index.html loads /df/script.js with data-api-url="/df/events".
+    # Exact-match locations: a prefix block would lose /df/script.js to the `\.(...|js)$` regex below.
+    location = /df/script.js {
+        proxy_pass https://datafa.st/js/script.js;
+        proxy_ssl_server_name on;
+        proxy_set_header Host datafa.st;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=3600";
+    }
+
+    location = /df/events {
+        proxy_pass https://datafa.st/api/events;
+        proxy_ssl_server_name on;
+        proxy_set_header Host datafa.st;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_pass_request_body on;
+    }
+
     location /reverse {
         proxy_pass http://176.9.23.116:2322/reverse;
         proxy_set_header Host $host;

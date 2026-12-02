@@ -1,0 +1,25 @@
+# DataFast bot traffic tracking for routecycle.com: follows the nginx access log and reports
+# crawler page requests to datafa.st. Install on the DO nginx box (46.101.222.169), see README.md.
+[Unit]
+Description=DataFast bot traffic tracker (nginx access log -> datafa.st)
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/datafast-bot/datafast_bot_tracker.py
+# Optional: put DATAFAST_BOT_TOKEN=dfbot_... here if request auth is enabled in the dashboard.
+EnvironmentFile=-/etc/datafast-bot.env
+DynamicUser=yes
+# access.log is root/www-data:adm 0640
+SupplementaryGroups=adm
+Restart=always
+RestartSec=10
+MemoryMax=64M
+Nice=10
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
