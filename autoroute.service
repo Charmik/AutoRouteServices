@@ -19,6 +19,8 @@ Environment="JAVA_OPTIONS=-Xmx31g -XX:+UseCompactObjectHeaders -Xlog:gc*:file=lo
 
 
 ExecStart=java $JAVA_OPTIONS -jar AutoRoute.jar app.property.file=/home/charm/data/AutoRoute/app.properties
+# OsrmPageBudget asks the kernel to reclaim the coldest OSRM graph pages through its own cgroup ("+" runs this as root)
+ExecStartPost=-+/bin/chown charm /sys/fs/cgroup/system.slice/%n/memory.reclaim
 ExecStop=/bin/kill -15 $MAINPID
 Restart=always
 RestartSec=3
