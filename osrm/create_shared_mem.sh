@@ -9,6 +9,17 @@ set -euo pipefail
 OSRM_BUILD=~/disk/osrm-backend/build
 NEED_GB=${NEED_GB:-220}   # road part1 ~150GiB + part2 ~64GiB (measured 213GiB, when road part1 still had africa) + margin
 
+# The split's parts sit in osrm/<profile>/: osrm/road/ on hz4 (next to osrm/walk/, mmap only), osrm/gravel/ on hz1.
+# A host still on the old layout (parts directly in osrm/) loads those.
+GRAPH_DIR=/home/charm/data/osrm
+if [ -d "$GRAPH_DIR/road/part1" ] && [ -d "$GRAPH_DIR/gravel/part1" ]; then
+  echo "Both $GRAPH_DIR/road and $GRAPH_DIR/gravel exist: only one split goes into shared memory"; exit 1
+elif [ -d "$GRAPH_DIR/road/part1" ]; then
+  GRAPH_DIR=$GRAPH_DIR/road
+elif [ -d "$GRAPH_DIR/gravel/part1" ]; then
+  GRAPH_DIR=$GRAPH_DIR/gravel
+fi
+
 cd "$OSRM_BUILD"
 
 if pgrep -x osrm-datastore >/dev/null || pgrep -x osrm-routed >/dev/null; then
@@ -29,8 +40,9 @@ if [ "$avail_gb" -lt "$NEED_GB" ]; then
   echo "Only ${avail_gb}GiB available, need ${NEED_GB}GiB (override with NEED_GB=...)"; free -h; exit 1
 fi
 
-./osrm-datastore --dataset-name=part1 /home/charm/data/osrm/part1/planet-part1-modified
-./osrm-datastore --dataset-name=part2 /home/charm/data/osrm/part2/planet-part2-modified
+echo "Loading the parts of $GRAPH_DIR"
+./osrm-datastore --dataset-name=part1 "$GRAPH_DIR/part1/planet-part1-modified"
+./osrm-datastore --dataset-name=part2 "$GRAPH_DIR/part2/planet-part2-modified"
 ./osrm-datastore --list
 ipcs -m
 free -h
