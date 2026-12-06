@@ -20,7 +20,8 @@ upstream routecycle_api    { server 65.21.136.166:7070; }
 # `server 65.21.136.166:7070;` to `server 176.9.23.116:7070;`, then `nginx -t && systemctl reload
 # nginx`. No other block, and no frontend rebuild: the browser only ever sees the public /api paths.
 # Covers /api/v1/strava/* (webhook, fitness, routes, sync/status), /api/v1/auth/strava/* (callback,
-# session, logout, disconnect) and /api/v1/activities, which is entirely Strava-backed.
+# session, logout, disconnect), /api/v1/activities, which is entirely Strava-backed, and
+# /api/v1/geoguess (the "Guess where" game, built from the rider's Strava activities).
 #
 # hz5 is ALREADY serving this API: app-prod-hz5.properties sets javalin.enabled=true, and
 # hz5:7070/api/v1/location answers 200 today, so no deploy is needed to make the flip work.
@@ -72,7 +73,7 @@ server {
     }
 
     # Strava, carved out of /api/v1 so it can be re-pointed on its own. nginx picks the LONGEST
-    # matching prefix, so these three win over /api/v1 below regardless of order in this file.
+    # matching prefix, so these win over /api/v1 below regardless of order in this file.
     location /api/v1/strava {
         proxy_pass http://routecycle_strava/api/v1/strava;
         proxy_set_header Host $host;
@@ -93,6 +94,16 @@ server {
 
     location /api/v1/activities {
         proxy_pass http://routecycle_strava/api/v1/activities;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_pass_request_headers on;
+    }
+
+    # "Guess where" game: reads the rider's Strava activities, needs no OSRM graph.
+    location /api/v1/geoguess {
+        proxy_pass http://routecycle_strava/api/v1/geoguess;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

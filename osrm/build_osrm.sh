@@ -1,9 +1,36 @@
 set -x
 PROFILE="road"
 if [ "$1" = "--profile" ]; then PROFILE="$2"; fi
-if [ "$PROFILE" != "road" ] && [ "$PROFILE" != "gravel" ] && [ "$PROFILE" != "walk" ]; then
-  echo "ERROR: unknown profile '$PROFILE' (road|gravel|walk)"
+if [ "$PROFILE" != "road" ] && [ "$PROFILE" != "gravel" ] && [ "$PROFILE" != "walk" ] && [ "$PROFILE" != "match" ]; then
+  echo "ERROR: unknown profile '$PROFILE' (road|gravel|walk|match)"
   exit 1
+fi
+if [ "$PROFILE" = "match" ]; then
+  # The Strava matcher's graph (match.lua: every highway at one flat speed, routing.service.match). Built straight from
+  # an original extract, named after it, into $OSRM_MATCH_DATA_DIR (default ~/data/osrm_match):
+  #   build_osrm.sh --profile match ~/data/geofabric/osm/cyprus.osm.pbf   ->  ~/data/osrm_match/cyprus.osrm*
+  # No traffic CSV (one speed for every way), no ModifyOsmWays (it only adds surface tags, match.lua reads none), no
+  # driving_side data, MLD (partition + customize). Fails loud: a half-built graph must not look like a graph.
+  PBF="$3"
+  if [ -z "$PBF" ] || [ ! -f "$PBF" ]; then echo "ERROR: usage: $0 --profile match <file.osm.pbf> (got '$PBF')"; exit 1; fi
+  if [ -z "$OSRM_SOURCES" ] || [ -z "$AUTOROUTE_SERVICES_DIR" ]; then echo "ERROR: OSRM_SOURCES / AUTOROUTE_SERVICES_DIR not set"; exit 1; fi
+  NAME="$(basename "$PBF" .osm.pbf)"
+  OUT_DIR="${OSRM_MATCH_DATA_DIR:-$HOME/data/osrm_match}"
+  THREADS="$(getconf _NPROCESSORS_ONLN)"
+  mkdir -p "$OUT_DIR" && cd "$OUT_DIR" || exit 1
+  rm -f "$OUT_DIR/$NAME".osrm* "$OUT_DIR/match.lua"
+  cp "$AUTOROUTE_SERVICES_DIR/osrm/match.lua" . || exit 1
+  COPIED_PBF=false
+  if [ "$(cd "$(dirname "$PBF")" && pwd)/$(basename "$PBF")" != "$OUT_DIR/$NAME.osm.pbf" ]; then
+    cp "$PBF" "$NAME.osm.pbf" || exit 1
+    COPIED_PBF=true
+  fi
+  "$OSRM_SOURCES/build/osrm-extract" -t "$THREADS" -p match.lua "$NAME.osm.pbf" || { echo "osrm-extract failed"; exit 1; }
+  # the copy is only extract's input
+  if [ "$COPIED_PBF" = true ]; then rm -f "$NAME.osm.pbf"; fi
+  "$OSRM_SOURCES/build/osrm-partition" -t "$THREADS" "$NAME.osrm" || { echo "osrm-partition failed"; exit 1; }
+  "$OSRM_SOURCES/build/osrm-customize" -t "$THREADS" "$NAME.osrm" || { echo "osrm-customize failed"; exit 1; }
+  exit 0
 fi
 if [ "$PROFILE" = "walk" ]; then
   LUA_FILE="foot.lua"

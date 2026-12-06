@@ -54,6 +54,16 @@ server {
         proxy_pass_request_headers on;
     }
 
+    # "Guess where" game: reads the rider's Strava activities, needs no OSRM graph.
+    location /api/v1/geoguess {
+        proxy_pass http://routecycle_test_strava/api/v1/geoguess;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_pass_request_headers on;
+    }
+
     # Road generation. The trailing /api/v1 replaces the matched /api/road/v1 prefix, so the backend
     # -- which registers only /api/v1/* -- sees the path it expects.
     location /api/road/v1 {

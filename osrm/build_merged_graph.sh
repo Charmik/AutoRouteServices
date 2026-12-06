@@ -11,29 +11,53 @@ fi
 
 HOSTNAME=$(hostname)
 
-# Parse args: `full` (optional) triggers download+merge; `--profile road|gravel|walk` (required)
-# selects the profile. They may appear in any order.
+# Parse args: `full` (optional) triggers download+merge; `--profile road|gravel|walk|match` (required)
+# selects the profile; `path=<dir>` (optional) is where pbfs are downloaded/kept and the graph is built (default ~/disk;
+# tools stay in ~/disk: osrm-backend, AutoRoute, traffic_dumps, and the publish dir ~/disk/share/osrm). Any order.
+usage() {
+    echo "Usage: $0 [full] --profile <road|gravel|walk|match> [path=<dir>]"
+    echo "  full - download regions and merge them (optional)"
+    echo "  --profile road|gravel|walk|match - profile to build (required)"
+    echo "  path=<dir> - where to download/keep pbfs and build the graph (optional, default ~/disk)"
+    echo "  -h, --help - show this help"
+    echo "Examples:"
+    echo "  $0 full --profile walk                        # download cyprus+england+NW russia, build walk in ~/disk"
+    echo "  $0 --profile road path=/mnt/big/osrm          # rebuild road from /mnt/big/osrm/merged.osm.pbf"
+}
+
 PROFILE=""
 MODE=""
+DATA_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --profile) PROFILE="$2"; shift; shift ;; # two shifts, not `shift 2`: a bare trailing --profile would loop forever
         full) MODE="full"; shift ;;
-        *) echo "Unknown argument: $1"; shift ;;
+        path=*) DATA_DIR="${1#path=}"; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown argument: $1 (a directory goes as path=<dir>)"; usage; exit 1 ;;
     esac
 done
 
-if [ "$PROFILE" != "road" ] && [ "$PROFILE" != "gravel" ] && [ "$PROFILE" != "walk" ]; then
-    echo "Usage: $0 [full] --profile <road|gravel|walk>"
-    echo "  full - download regions and merge them (optional)"
-    echo "  --profile road|gravel|walk - profile to build (required)"
+if [ "$PROFILE" != "road" ] && [ "$PROFILE" != "gravel" ] && [ "$PROFILE" != "walk" ] && [ "$PROFILE" != "match" ]; then
+    usage
     exit 1
 fi
+# Absolute: ModifyOsmWays runs from ~/disk/AutoRoute.
+DATA_DIR="${DATA_DIR:-$HOME/disk}"
+mkdir -p "$DATA_DIR" && DATA_DIR=$(cd "$DATA_DIR" && pwd) || { echo "path=$DATA_DIR: cannot create"; exit 1; }
 
 # Profile-specific inputs/outputs. Road uses the asphalt-popularity traffic CSV and bicycle.lua;
 # gravel uses the surface-aware CSV and gravel.lua; walk uses foot.lua and the walk preference CSV.
 # Separate output dirs so the graphs can coexist.
-if [ "$PROFILE" = "walk" ]; then
+if [ "$PROFILE" = "match" ]; then
+    # The Strava matcher's graph (match.lua, routing.service.match): one flat speed, no traffic CSV, MLD. It reuses the
+    # merged pbf of the other profiles (~/disk/merged.osm.pbf, ModifyOsmWays' surface tags included: match.lua reads
+    # none of them), so build it after one of them, or with `full`.
+    LUA_FILE="match.lua"
+    BUILD_DIR="osrm_merged_match"
+    TRAFFIC_CSV=""
+    ROUTED_PORT=8010
+elif [ "$PROFILE" = "walk" ]; then
     LUA_FILE="foot.lua"
     BUILD_DIR="osrm_merged_walk"
     TRAFFIC_CSV="$HOME/disk/traffic_dumps/traffic_final_walk.csv"
@@ -51,9 +75,9 @@ else
 fi
 echo "Building merged graph: profile=$PROFILE build_dir=$BUILD_DIR lua=$LUA_FILE port=$ROUTED_PORT"
 
-mkdir -p ~/disk/${BUILD_DIR}
-cd ~/disk/${BUILD_DIR}
-rm -rf ~/disk/${BUILD_DIR}/*
+mkdir -p "$DATA_DIR/${BUILD_DIR}"
+cd "$DATA_DIR/${BUILD_DIR}" || exit 1
+rm -rf "$DATA_DIR/${BUILD_DIR}"/*
 cp ~/data/AutoRouteServices/osrm/${LUA_FILE} .
 
 # Track downloaded files
@@ -93,7 +117,22 @@ download_with_retry() {
     return 1
 }
 
-if [ "$MODE" == "full" ]; then
+# Walk merges only the 3 extracts its tests walk in, into its own ~/disk/merged-walk.osm.pbf: ~/disk/merged.osm.pbf (all
+# regions) stays the input of road / gravel / match.
+if [ "$PROFILE" = "walk" ]; then
+    MERGED_PBF="merged-walk.osm.pbf"
+else
+    MERGED_PBF="merged.osm.pbf"
+fi
+
+if [ "$MODE" == "full" ] && [ "$PROFILE" = "walk" ]; then
+    # Walk tests (Area 9 in AutoRoute/build_and_test_areas.sh + WalkRouteDiversityTest) walk only in Cyprus, London
+    # (england) and St Petersburg / Sosnovy Bor (northwestern-fed-district). Walk on hz2 elsewhere finds no route.
+    echo "Running walk download and merge (cyprus, england, northwestern-fed-district)..."
+    download_with_retry https://download.geofabrik.de/europe/cyprus-latest.osm.pbf
+    download_with_retry https://download.geofabrik.de/europe/united-kingdom/england-latest.osm.pbf
+    download_with_retry https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
+elif [ "$MODE" == "full" ]; then
     echo "Running full download and merge..."
     download_with_retry https://download.geofabrik.de/europe/cyprus-latest.osm.pbf
     download_with_retry https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
@@ -131,7 +170,9 @@ if [ "$MODE" == "full" ]; then
     ##North Americas
 #    download_with_retry https://download.geofabrik.de/north-america/us-northeast-latest.osm.pbf
 #    download_with_retry https://download.geofabrik.de/north-america/canada/ontario-latest.osm.pbf
+fi
 
+if [ "$MODE" == "full" ]; then
     # Check if we have any files to merge
     if [ ${#DOWNLOADED_FILES[@]} -eq 0 ]; then
         echo "ERROR: No files were successfully downloaded!"
@@ -149,17 +190,17 @@ if [ "$MODE" == "full" ]; then
     ls -la merged.osm.pbf
 
     cd ~/disk/AutoRoute
-    mvn compile && MAVEN_OPTS="-XX:+UseParallelGC -XX:MaxRAMPercentage=90" mvn exec:java -Dexec.mainClass="com.autoroute.osm.ModifyOsmWays" -Dexec.args="/home/$USER/disk/${BUILD_DIR}/merged.osm.pbf /home/$USER/data/AutoRouteServices/heigit/heygit_ids.txt"
-    cd ~/disk/${BUILD_DIR}
+    mvn compile && MAVEN_OPTS="-XX:+UseParallelGC -XX:MaxRAMPercentage=90" mvn exec:java -Dexec.mainClass="com.autoroute.osm.ModifyOsmWays" -Dexec.args="$DATA_DIR/${BUILD_DIR}/merged.osm.pbf /home/$USER/data/AutoRouteServices/heigit/heygit_ids.txt"
+    cd "$DATA_DIR/${BUILD_DIR}"
 
     rm merged.osm.pbf
     mv merged-modified.osm.pbf merged.osm.pbf
-    cp merged.osm.pbf ~/disk/
+    cp merged.osm.pbf "$DATA_DIR/${MERGED_PBF}"
 else
-    echo "Copying merged.osm.pbf from ~/disk..."
-    cp ~/disk/merged.osm.pbf .
+    echo "Copying ${MERGED_PBF} from $DATA_DIR..."
+    cp "$DATA_DIR/${MERGED_PBF}" merged.osm.pbf
     if [ ! -s merged.osm.pbf ]; then
-        echo "ERROR: merged.osm.pbf not found in ~/disk or is empty!"
+        echo "ERROR: ${MERGED_PBF} not found in $DATA_DIR or is empty! (walk: run once with full)"
         exit 1
     fi
 fi
@@ -170,6 +211,12 @@ cp ~/data/AutoRouteServices/osrm/lib/bike_common.lua lib/
 cp ~/disk/osrm-backend/data/driving_side.geojson .
 
 
+if [ "$PROFILE" = "match" ]; then
+    # MLD without a speed file; fails loud (a half-built match graph must not be published to ~/disk/share/osrm).
+    ~/disk/osrm-backend/build/osrm-extract -t $(nproc) -p ${LUA_FILE} merged.osm.pbf || { echo "osrm-extract failed"; exit 1; }
+    ~/disk/osrm-backend/build/osrm-partition -t $(nproc) merged.osrm || { echo "osrm-partition failed"; exit 1; }
+    ~/disk/osrm-backend/build/osrm-customize -t $(nproc) merged.osrm || { echo "osrm-customize failed"; exit 1; }
+else
 ~/disk/osrm-backend/build/osrm-extract --location-dependent-data driving_side.geojson -p ${LUA_FILE} merged.osm.pbf || echo "osrm-extract failed"
 if [ ! -f "$TRAFFIC_CSV" ]; then echo "ERROR: traffic CSV not found: $TRAFFIC_CSV"; exit 1; fi
 
@@ -184,6 +231,7 @@ if [ ! -f "$TRAFFIC_CSV" ]; then echo "ERROR: traffic CSV not found: $TRAFFIC_CS
 
 # CH: the traffic CSV is applied at contract time.
 ~/disk/osrm-backend/build/osrm-contract -t $(nproc) merged.osrm --segment-speed-file "$TRAFFIC_CSV" || echo "osrm-contract failed"
+fi
 
 rm *.pbf
 rm *.osrm.ebg *.osrm.cnbg *.osrm.cnbg_to_ebg *.osrm.enw *.osrm.turn_penalties_index *.osrm.restrictions
@@ -198,9 +246,10 @@ echo "Total script execution time: ${HOURS}h ${MINUTES}m ${SECONDS}s"
 echo "==========================================="
 telegram-send "merged $PROFILE graph is ready $(hostname)"
 
-rm -rf ~/disk/share/${BUILD_DIR}
-cp -r ~/disk/${BUILD_DIR} ~/disk/share/${BUILD_DIR}
-cd ~/disk/share/${BUILD_DIR}
+mkdir -p ~/disk/share/osrm
+rm -rf ~/disk/share/osrm/${BUILD_DIR}
+cp -r "$DATA_DIR/${BUILD_DIR}" ~/disk/share/osrm/${BUILD_DIR}
+cd ~/disk/share/osrm/${BUILD_DIR}
 
 #~/disk/osrm-backend/build/osrm-routed --algorithm ch --mmap on merged.osrm -p 8005
 #~/disk/osrm-backend/build/osrm-routed --algorithm mld --mmap on merged.osrm -p ${ROUTED_PORT}

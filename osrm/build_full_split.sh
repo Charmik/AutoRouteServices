@@ -3,50 +3,84 @@ set -x
 #sudo apt-get install -y osmium-tool
 
 # Parse arguments
-# $1 (required): part1..part4, or both (both = all parts of the profile; part4 exists for walk only)
-# $2 (required): mld or ch - which OSRM algorithm to build
-# $3 (optional): full - when provided, download files and run osmium + ModifyOsmWays
-# --profile road|gravel|walk (required, may appear anywhere): which profile to build
+# $1 (required): part1..part6, or all (all = all parts of the profile; part4 exists for walk and match, part5-6 for match)
+# $2 (required): mld or ch - which OSRM algorithm to build (match: mld only)
+# $3 (required): skip, merge or full - how the merged part pbfs are made:
+#                skip  - use the merged part pbfs already in path=<dir> as they are (no download, no osmium)
+#                merge - no download: merge the geofabrik extracts already in path=<dir> + ModifyOsmWays
+#                        (e.g. the merged parts there were built for another profile's layout)
+#                full  - download the extracts, then as merge (match: no ModifyOsmWays)
+# --profile road|gravel|walk|match (required, may appear anywhere): which profile to build
+# path=<dir> (optional, may appear anywhere): where pbfs are downloaded and graphs built (default ~/disk). Tools stay in
+#   ~/disk: osrm-backend, AutoRoute (ModifyOsmWays), traffic_dumps.
 #
 # Part layout (NOT the same geography per profile - the backend maps continents to parts per profile:
 # RoadPart / GravelPart / WalkPart in AutoRoute routing/osrm/geo):
 #   road  : part1 = europe+asia, part2 = north-america+south-america+australia-oceania, part3 = africa
 #   gravel: part1 = europe+asia, part2 = north-america, part3 = africa+south-america+australia-oceania
 #   walk  : part1 = europe, part2 = asia, part3 = north-america, part4 = africa+south-america+australia-oceania
+#   match : part1 = europe west, part2 = europe east (europe-latest cut in two by AutoRoute's
+#           match-split/match-europe-{west,east}.poly), part3 = asia, part4 = north-america, part5 = africa,
+#           part6 = south-america+australia-oceania+central-america+antarctica (MatchPart)
 # Prod serves road/gravel part1+part2 from shared memory (create_shared_mem.sh) and part3 with --mmap. Walk (template
-# app-prod-walk.properties): all 4 parts with mmap, no shared memory.
-# Rebuild all parts together ("both"): parts of different layouts don't fit together.
+# app-prod-walk.properties): all 4 parts with mmap, no shared memory. Match (the Strava matcher's graph, match.lua, one
+# flat speed): all 6 parts with mmap on hz5 (app-prod-hz5.properties), no traffic CSV, no ModifyOsmWays.
+# Rebuild all parts together ("all"): parts of different layouts don't fit together.
 
 #/home/charm/disk/osrm-backend/build/osrm-contract -t 12 planet-part1-modified.osrm --segment-speed-file /home/charm/disk/traffic_dumps/traffic_final_gravel.csv
 #cd ~/data
-sudo swapoff -a
-rm -f swap
-sudo fallocate -l 150G swap # 256RAM + 440 is not enough for extract
-sudo chmod 600 swap
-sudo mkswap swap
-sudo swapon swap
+#sudo swapoff -a
+#rm -f swap
+#sudo fallocate -l 150G swap # 256RAM + 440 is not enough for extract
+#sudo chmod 600 swap
+#sudo mkswap swap
+#sudo swapon swap
 #echo '/home/remote1/disk/swap none swap sw 0 0' | sudo tee -a /etc/fstab
 #sudo swapon -p 32767 swap
 #sudo swapon -p 1 swap
 #sudo systemctl stop systemd-oomd
 #sudo systemctl stop systemd-oomd.socket
 
+usage() {
+    echo "Usage: $0 <part1|...|part6|all> <mld|ch> <skip|merge|full> --profile <road|gravel|walk|match> [path=<dir>]"
+    echo "  part1..part6|all - which parts to process (required; all = every part, part4 is walk/match, part5-6 match only)"
+    echo "  mld|ch - OSRM algorithm: mld (partition+customize) or ch (contract) (required; match: mld)"
+    echo "  skip|merge|full - pbf preparation (required):"
+    echo "    skip  - use the merged part pbfs already in path=<dir>"
+    echo "    merge - merge the geofabrik extracts already in path=<dir> + ModifyOsmWays, no download"
+    echo "    full  - download the extracts, then as merge (match: no ModifyOsmWays)"
+    echo "  --profile road|gravel|walk|match - profile to build (required)"
+    echo "  path=<dir> - where to download pbfs and build graphs (optional, default ~/disk)"
+    echo "  -h, --help - show this help"
+    echo "Examples:"
+    echo "  $0 all ch full --profile road                      # download + build all road parts in ~/disk"
+    echo "  $0 all ch merge --profile gravel                   # re-merge gravel parts from extracts already in ~/disk"
+    echo "  $0 part2 mld skip --profile walk path=/mnt/big/osrm  # rebuild walk part2 from pbfs already in /mnt/big/osrm"
+}
+
 PROFILE=""
 POSITIONAL=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --profile) PROFILE="$2"; shift; shift ;; # two shifts, not `shift 2`: a bare trailing --profile would loop forever
+        path=*) DATA_DIR="${1#path=}"; shift ;;
+        -h|--help) usage; exit 0 ;;
         *) POSITIONAL+=("$1"); shift ;;
     esac
 done
 set -- "${POSITIONAL[@]}"
+if [ $# -gt 3 ]; then
+    # e.g. a bare dir instead of path=<dir>: fail instead of silently building in ~/disk
+    echo "Error: unexpected argument(s): ${*:4} (a directory goes as path=<dir>)"
+    usage
+    exit 1
+fi
+# Absolute: ModifyOsmWays runs from ~/disk/AutoRoute and the osmium cut config is read from another dir.
+DATA_DIR="${DATA_DIR:-$HOME/disk}"
+mkdir -p "$DATA_DIR" && DATA_DIR=$(cd "$DATA_DIR" && pwd) || { echo "path=$DATA_DIR: cannot create"; exit 1; }
 
-if [ -z "$1" ] || [ -z "$2" ] || [ -z "$PROFILE" ]; then
-    echo "Usage: $0 <part1|part2|part3|part4|both> <mld|ch> [full] --profile <road|gravel|walk>"
-    echo "  part1..part4|both - which parts to process (required; both = all parts, part4 is walk only)"
-    echo "  mld|ch - OSRM algorithm: mld (partition+customize) or ch (contract) (required)"
-    echo "  full - download files and run osmium + ModifyOsmWays (optional)"
-    echo "  --profile road|gravel|walk - profile to build (required)"
+if [ -z "$1" ] || [ -z "$2" ] || [ -z "$3" ] || [ -z "$PROFILE" ]; then
+    usage
     exit 1
 fi
 
@@ -59,25 +93,34 @@ if [ "$ALGORITHM" != "mld" ] && [ "$ALGORITHM" != "ch" ]; then
     exit 1
 fi
 
-if [ -n "$FULL_MODE" ] && [ "$FULL_MODE" != "full" ]; then
-    echo "Error: third argument must be 'full' or empty"
+if [ "$FULL_MODE" != "skip" ] && [ "$FULL_MODE" != "merge" ] && [ "$FULL_MODE" != "full" ]; then
+    echo "Error: third argument must be 'skip', 'merge' or 'full'"
     exit 1
 fi
 
-if [ "$PROFILE" != "road" ] && [ "$PROFILE" != "gravel" ] && [ "$PROFILE" != "walk" ]; then
-    echo "Error: --profile must be 'road', 'gravel' or 'walk'"
+if [ "$PROFILE" != "road" ] && [ "$PROFILE" != "gravel" ] && [ "$PROFILE" != "walk" ] && [ "$PROFILE" != "match" ]; then
+    echo "Error: --profile must be 'road', 'gravel', 'walk' or 'match'"
     exit 1
 fi
 
-# road and gravel split the planet in 3 parts, walk in 4 (layouts differ, see PART_REGIONS below).
-if [ "$PROFILE" = "walk" ]; then
+# match.lua sets one speed for every way and no CSV is applied: there is nothing for CH to gain at build time, and the
+# backend's match graph config (MatchPart, hz5) is MLD.
+if [ "$PROFILE" = "match" ] && [ "$ALGORITHM" != "mld" ]; then
+    echo "Error: --profile match is built with mld only"
+    exit 1
+fi
+
+# road and gravel split the planet in 3 parts, walk in 4, match in 6 (layouts differ, see PART_REGIONS below).
+if [ "$PROFILE" = "match" ]; then
+    NUM_PARTS=6
+elif [ "$PROFILE" = "walk" ]; then
     NUM_PARTS=4
 else
     NUM_PARTS=3
 fi
 
-if [ "$PART" != "part1" ] && [ "$PART" != "part2" ] && [ "$PART" != "part3" ] && [ "$PART" != "part4" ] && [ "$PART" != "both" ]; then
-    echo "Error: first argument must be 'part1', 'part2', 'part3', 'part4', or 'both'"
+if [ "$PART" != "part1" ] && [ "$PART" != "part2" ] && [ "$PART" != "part3" ] && [ "$PART" != "part4" ] && [ "$PART" != "part5" ] && [ "$PART" != "part6" ] && [ "$PART" != "all" ]; then
+    echo "Error: first argument must be 'part1' .. 'part6', or 'all'"
     exit 1
 fi
 
@@ -88,7 +131,43 @@ fi
 #   PART_MIN_GB[i]          - min size of the merged pbf
 #   PART_MODIFIED_MIN_GB[i] - min size of the pbf after ModifyOsmWays
 #   PART_MEM[i]             - MemoryMax for osrm-routed
-if [ "$PROFILE" = "walk" ]; then
+# The merged pbf of part i is ${PART_PREFIX}<i>${PBF_SUFFIX}.osm.pbf: "-modified" after ModifyOsmWays, empty for match.
+# Match has its own prefix: its single-extract parts are symlinks to the geofabrik extract, and road/gravel/walk
+# `osmium merge -o planet-part<i>.osm.pbf` would follow such a link and overwrite europe-latest.osm.pbf.
+PART_PREFIX="planet-part"
+PBF_SUFFIX="-modified"
+if [ "$PROFILE" = "match" ]; then
+    PART_PREFIX="part" # graphs are part<N>/part<N>.osrm*, the names app-prod-hz5.properties reads
+    LUA_FILE="match.lua"
+    # No traffic CSV: match.lua gives every way the same speed, so OSRM Match judges a transition by the GPS alone.
+    TRAFFIC_CSV=""
+    ROUTED_PORT=8010
+    # No ModifyOsmWays: it only adds surface=paved from heygit_ids.txt, and match.lua reads no surface tag.
+    PBF_SUFFIX=""
+    # One continent extract per part (the smaller ones together), each extracted / partitioned / customized on its
+    # own. Europe (33 GB) is cut in two by one `osmium extract` pass (cut_europe below) along the line in AutoRoute's
+    # match-split/match-europe-{west,east}.poly, the same polygons the backend classifies points with (MatchPart), so
+    # the build box never holds more than ~18 GB of pbf at once. Geofabrik europe/asia hold European/Asian Russia
+    # (russia-latest is both halves again: not downloaded). central-america and antarctica are extracts of their own,
+    # so unlike the other splits they are downloaded here, into part6.
+    PART_REGIONS[1]="europe-latest.osm.pbf"
+    PART_REGIONS[2]="europe-latest.osm.pbf"
+    PART_REGIONS[3]="asia-latest.osm.pbf"
+    PART_REGIONS[4]="north-america-latest.osm.pbf"
+    PART_REGIONS[5]="africa-latest.osm.pbf"
+    PART_REGIONS[6]="south-america-latest.osm.pbf australia-oceania-latest.osm.pbf central-america-latest.osm.pbf antarctica-latest.osm.pbf"
+    # Geofabrik sizes on 30 Nov 2026: europe 33.1 GB (west ~18: France, Germany, UK+Ireland, Benelux, Iberia,
+    # Switzerland, Austria, Denmark; east ~17: Italy, the Nordics, Poland, Czechia, the Balkans, Russia, Ukraine,
+    # Turkey; summed from the country extracts, the halves are not measured yet), asia 15.4, north-america 18.2,
+    # africa 7.4, part6 6.2 (3.9 + 1.5 + 0.76 + 0.03). The minimums are those less ~10-25%; PART_MODIFIED_MIN_GB is
+    # unused (no ModifyOsmWays). PART_MEM caps osrm-routed (--mmap, started at the end to check the part loads).
+    PART_MIN_GB=(_ 14 13 13 16 6 5)
+    PART_MODIFIED_MIN_GB=(_ 14 13 13 16 6 5)
+    PART_MEM=(_ 80G 80G 60G 60G 30G 30G)
+    # The cut polygons (complementary: they share the dividing line; ContinentClassifierTest checks it). AutoRoute is
+    # their one source, so the graph parts and the backend's MatchPart can never disagree about a point.
+    EUROPE_CUT_POLY_DIR=~/disk/AutoRoute/src/main/resources/match-split
+elif [ "$PROFILE" = "walk" ]; then
     LUA_FILE="foot.lua"
     TRAFFIC_CSV="$HOME/disk/traffic_dumps/traffic_final_walk.csv"
     ROUTED_PORT=8009
@@ -132,8 +211,8 @@ else
 fi
 echo "Building split graph: profile=$PROFILE lua=$LUA_FILE traffic=$TRAFFIC_CSV port=$ROUTED_PORT"
 
-# Checked up front: extract/partition take hours, no point starting without the speed file.
-if [ ! -f "$TRAFFIC_CSV" ]; then
+# Checked up front: extract/partition take hours, no point starting without the speed file (match has none).
+if [ "$PROFILE" != "match" ] && [ ! -f "$TRAFFIC_CSV" ]; then
     echo "ERROR: traffic CSV not found: $TRAFFIC_CSV"
     exit 1
 fi
@@ -149,7 +228,7 @@ check_pbf_size() {
         exit 1
     fi
     local size_bytes
-    size_bytes=$(stat -c%s "$file")
+    size_bytes=$(stat -L -c%s "$file") # -L: a match part may be a link to its one extract
     local min_bytes=$((min_gb * 1024 * 1024 * 1024))
     if [ "$size_bytes" -lt "$min_bytes" ]; then
         local size_gb=$((size_bytes / 1024 / 1024 / 1024))
@@ -160,8 +239,33 @@ check_pbf_size() {
     echo "OK: $file size check passed (> ${min_gb}GB)"
 }
 
+# Match only: cut $DATA_DIR/europe-latest.osm.pbf into part1 (west) and part2 (east) in one osmium pass.
+# complete_ways: a way crossing the line is whole in both halves, so a ride along it matches on either side.
+cut_europe() {
+    local west="$EUROPE_CUT_POLY_DIR/match-europe-west.poly"
+    local east="$EUROPE_CUT_POLY_DIR/match-europe-east.poly"
+    if [ ! -f "$west" ] || [ ! -f "$east" ]; then
+        echo "ERROR: europe cut polygons not found in $EUROPE_CUT_POLY_DIR (pull AutoRoute on this box)"
+        telegram-send "match europe cut: polygons missing $(hostname)"
+        return 1
+    fi
+    cp "$west" "$east" "$BASE_DIR/" # for history, next to the scripts
+    cat > "$DATA_DIR/match-europe-cut.json" <<JSON
+{
+  "directory": "$DATA_DIR",
+  "extracts": [
+    {"output": "${PART_PREFIX}1.osm.pbf", "polygon": {"file_name": "$west", "file_type": "poly"}},
+    {"output": "${PART_PREFIX}2.osm.pbf", "polygon": {"file_name": "$east", "file_type": "poly"}}
+  ]
+}
+JSON
+    rm -f "$DATA_DIR/${PART_PREFIX}1.osm.pbf" "$DATA_DIR/${PART_PREFIX}2.osm.pbf"
+    osmium extract --overwrite -s complete_ways -c "$DATA_DIR/match-europe-cut.json" "$DATA_DIR/europe-latest.osm.pbf" || {
+        echo "osmium extract europe west/east failed"; telegram-send "osmium extract europe west/east failed $(hostname)"; return 1; }
+}
+
 for i in $(seq 1 $NUM_PARTS); do
-    if [ "$PART" = "part${i}" ] || [ "$PART" = "both" ]; then
+    if [ "$PART" = "part${i}" ] || [ "$PART" = "all" ]; then
         DO_PART[i]=true
     else
         DO_PART[i]=false
@@ -172,7 +276,7 @@ mkdir -p ~/disk
 
 START_TIME=$(date +%s)
 DATE=$(date +%d.%m.%Y)
-BASE_DIR=~/disk/osrm_${DATE}_${ALGORITHM}_${PROFILE}
+BASE_DIR=$DATA_DIR/osrm_${DATE}_${ALGORITHM}_${PROFILE}
 # Pristine post-extract snapshot, see snapshot_extract() below.
 EXTRACT_DIR=${BASE_DIR}_extract
 date
@@ -195,30 +299,34 @@ else
 fi
 
 # Create working directories based on which parts we're processing
-cd ~/disk
-rm -rf "$BASE_DIR"
+cd "$DATA_DIR"
+# Only the parts built now are wiped: another part built earlier today (same BASE_DIR) stays.
 mkdir -p "$BASE_DIR"
+rm -rf "$BASE_DIR/osrm_scripts" # cp -r into an existing dir would nest it as osrm_scripts/osrm
 cp -r ~/data/AutoRouteServices/osrm "$BASE_DIR/osrm_scripts" # for history - to see which scripts we ran
 
 for i in $(seq 1 $NUM_PARTS); do
     if [ "${DO_PART[i]}" = true ]; then
+        rm -rf "$BASE_DIR/part${i}"
         mkdir -p "$BASE_DIR/part${i}"
         cp ~/data/AutoRouteServices/osrm/${LUA_FILE} "$BASE_DIR/part${i}/"
     fi
 done
 
-# Download and process PBF files only in full mode
-if [ "$FULL_MODE" = "full" ]; then
-    # Check that AutoRoute compiles before downloading large files
-    echo "Checking AutoRoute compilation..."
-    cd ~/disk/AutoRoute
-    if ! mvn compile; then
-        telegram-send "AutoRoute compilation failed $(hostname)"
-        exit 1
+# Download (full only) and process PBF files in full/merge mode
+if [ "$FULL_MODE" = "full" ] || [ "$FULL_MODE" = "merge" ]; then
+    # Check that AutoRoute compiles before downloading large files (ModifyOsmWays runs from it; match does not run it)
+    if [ "$PROFILE" != "match" ]; then
+        echo "Checking AutoRoute compilation..."
+        cd ~/disk/AutoRoute
+        if ! mvn compile; then
+            telegram-send "AutoRoute compilation failed $(hostname)"
+            exit 1
+        fi
+        echo "AutoRoute compilation successful"
     fi
-    echo "AutoRoute compilation successful"
 
-    cd ~/disk
+    cd "$DATA_DIR"
 
     #mkdir ~/disk/traffic_dumps
     #rsync -r --progress charm@88.99.161.250:/home/charm/disk/traffic_dumps/traffic_final_road.csv ~/disk/traffic_dumps/
@@ -227,24 +335,49 @@ if [ "$FULL_MODE" = "full" ]; then
         if [ "${DO_PART[i]}" != true ]; then
             continue
         fi
-        cd ~/disk
+        cd "$DATA_DIR"
         # intentionally unquoted: PART_REGIONS[i] is a space-separated list
         REGIONS=(${PART_REGIONS[i]})
 
-        echo "Downloading Part ${i} regions: ${REGIONS[*]}"
-        for region in "${REGIONS[@]}"; do
-            wget -N "https://download.geofabrik.de/${region}"
-        done
+        if [ "$FULL_MODE" = "full" ]; then
+            echo "Downloading Part ${i} regions: ${REGIONS[*]}"
+            for region in "${REGIONS[@]}"; do
+                wget -N "https://download.geofabrik.de/${region}"
+            done
+        else
+            # merge: no download, the extracts must already be here
+            for region in "${REGIONS[@]}"; do
+                if [ ! -f "$DATA_DIR/${region}" ]; then
+                    echo "ERROR: $DATA_DIR/${region} not found (merge mode does not download; use full)"
+                    telegram-send "merge mode: ${region} missing in $DATA_DIR $(hostname)"
+                    exit 1
+                fi
+            done
+        fi
 
-        echo "Merging Part ${i} regions..."
-        osmium merge --overwrite "${REGIONS[@]}" -o ~/disk/planet-part${i}.osm.pbf || { echo "osmium merge part${i} failed"; telegram-send "osmium merge part${i} failed $(hostname)"; exit 1; }
-        check_pbf_size ~/disk/planet-part${i}.osm.pbf ${PART_MIN_GB[i]}
+        if [ "$PROFILE" = "match" ] && { [ "$i" -eq 1 ] || [ "$i" -eq 2 ]; }; then
+            # europe west / east: one osmium pass writes both halves (part1 and part2), done once per run
+            if [ "$EUROPE_CUT_DONE" != true ]; then
+                cut_europe || exit 1
+                EUROPE_CUT_DONE=true
+            fi
+        elif [ "$PROFILE" = "match" ] && [ ${#REGIONS[@]} -eq 1 ]; then
+            rm -f "$DATA_DIR/${PART_PREFIX}${i}.osm.pbf"
+            ln -s "$DATA_DIR/${REGIONS[0]}" "$DATA_DIR/${PART_PREFIX}${i}.osm.pbf"
+        else
+            echo "Merging Part ${i} regions..."
+            osmium merge --overwrite "${REGIONS[@]}" -o "$DATA_DIR/${PART_PREFIX}${i}.osm.pbf" || { echo "osmium merge part${i} failed"; telegram-send "osmium merge part${i} failed $(hostname)"; exit 1; }
+        fi
+        check_pbf_size "$DATA_DIR/${PART_PREFIX}${i}.osm.pbf" ${PART_MIN_GB[i]}
+        if [ "$PROFILE" = "match" ]; then
+            continue
+        fi
         cd ~/disk/AutoRoute
-        MAVEN_OPTS="-XX:+UseParallelGC -Xmx150g" mvn exec:java -Dexec.mainClass="com.autoroute.osm.ModifyOsmWays" -Dexec.args="/home/$USER/disk/planet-part${i}.osm.pbf /home/$USER/data/AutoRouteServices/heigit/heygit_ids.txt" || { telegram-send "ModifyOsmWays part${i} failed $(hostname)"; exit 1; }
-        check_pbf_size ~/disk/planet-part${i}-modified.osm.pbf ${PART_MODIFIED_MIN_GB[i]}
+        MAVEN_OPTS="-XX:+UseParallelGC -Xmx150g" mvn exec:java -Dexec.mainClass="com.autoroute.osm.ModifyOsmWays" -Dexec.args="$DATA_DIR/planet-part${i}.osm.pbf /home/$USER/data/AutoRouteServices/heigit/heygit_ids.txt" || { telegram-send "ModifyOsmWays part${i} failed $(hostname)"; exit 1; }
+        check_pbf_size "$DATA_DIR/planet-part${i}-modified.osm.pbf" ${PART_MODIFIED_MIN_GB[i]}
     done
 else
-    echo "Skipping download and osmium merge (not in full mode)"
+    echo "Skipping download and osmium merge (skip mode)"
 fi
 
 # Save a pristine copy of a part right after extract, before any speed file is applied.
@@ -271,8 +404,8 @@ snapshot_extract() {
 process_part() {
     local part_num=$1
     local part_dir="$BASE_DIR/part${part_num}"
-    local pbf_file=planet-part${part_num}-modified.osm.pbf
-    local osrm_file=planet-part${part_num}-modified.osrm
+    local pbf_file=${PART_PREFIX}${part_num}${PBF_SUFFIX}.osm.pbf
+    local osrm_file=${PART_PREFIX}${part_num}${PBF_SUFFIX}.osrm
 
     echo "Setting up Part ${part_num}..."
     cd "$part_dir"
@@ -280,10 +413,15 @@ process_part() {
     # bicycle.lua/gravel.lua are thin shims that require('lib/bike_common'); stock OSRM lib lacks it.
     cp ~/data/AutoRouteServices/osrm/lib/bike_common.lua lib/
     cp ~/disk/osrm-backend/data/driving_side.geojson .
-    ln -s ~/disk/${pbf_file} ./${pbf_file}
+    ln -s "$DATA_DIR/${pbf_file}" ./${pbf_file}
 
     echo "Extracting Part ${part_num}..."
-    ~/disk/osrm-backend/build/osrm-extract -t $(nproc) --location-dependent-data driving_side.geojson -p ${LUA_FILE} ${pbf_file} || { echo "osrm-extract part${part_num} failed"; telegram-send "osrm-extract part${part_num} failed $(hostname)"; exit 1; }
+    # match.lua reads no location-dependent data (no driving side for a flat-speed graph): extract without it.
+    local location_data="--location-dependent-data driving_side.geojson"
+    if [ "$PROFILE" = "match" ]; then
+        location_data=""
+    fi
+    ~/disk/osrm-backend/build/osrm-extract -t $(nproc) ${location_data} -p ${LUA_FILE} ${pbf_file} || { echo "osrm-extract part${part_num} failed"; telegram-send "osrm-extract part${part_num} failed $(hostname)"; exit 1; }
     #telegram-send "Part ${part_num} extract finished $(hostname)"
 
     #snapshot_extract ${part_num}
@@ -292,6 +430,9 @@ process_part() {
         ~/disk/osrm-backend/build/osrm-partition -t $(nproc) ${osrm_file} || { echo "osrm-partition part${part_num} failed"; telegram-send "osrm-partition part${part_num} failed $(hostname)"; exit 1; }
         #telegram-send "Part ${part_num} partition finished $(hostname)"
         CUSTOMIZE_ARGS="--segment-speed-file $TRAFFIC_CSV"
+        if [ "$PROFILE" = "match" ]; then
+            CUSTOMIZE_ARGS="" # no speed file: match.lua's flat speed is the graph's
+        fi
 #        if [ -f $HOME/disk/traffic_dumps/traffic_final_turns.csv ]; then
 #            CUSTOMIZE_ARGS="$CUSTOMIZE_ARGS --turn-penalty-file $HOME/disk/traffic_dumps/traffic_final_turns.csv"
 #        fi
@@ -345,10 +486,15 @@ start_server() {
     local port=$2
     local mem_max=$3
     local part_dir="$BASE_DIR/part${part_num}"
-    local osrm_file=planet-part${part_num}-modified.osrm
+    local osrm_file=${PART_PREFIX}${part_num}${PBF_SUFFIX}.osrm
 
     cd "$part_dir"
-    systemd-run --user --scope -p MemoryMax=${mem_max} -p MemorySwapMax=10 ~/disk/osrm-backend/build/osrm-routed --algorithm ${ALGORITHM} ${osrm_file} -p ${port}
+    # Match: --mmap, as hz5 serves it (the build box is low on RAM); run to check by hand that the part loads.
+    local mmap=""
+    if [ "$PROFILE" = "match" ]; then
+        mmap="--mmap=true" # =true: a bare --mmap takes the .osrm file as its value
+    fi
+    systemd-run --user --scope -p MemoryMax=${mem_max} -p MemorySwapMax=10 ~/disk/osrm-backend/build/osrm-routed --algorithm ${ALGORITHM} ${mmap} ${osrm_file} -p ${port}
     #systemd-run --user --scope -p MemoryMax=160G -p MemorySwapMax=10 ~/disk/osrm-backend/build/osrm-routed --algorithm CH planet-part1-modified.osrm -p 8003
     #systemd-run --user --scope -p MemoryMax=70G -p MemorySwapMax=10 ~/disk/osrm-backend/build/osrm-routed --algorithm CH planet-part2-modified.osrm -p 8003
 }
