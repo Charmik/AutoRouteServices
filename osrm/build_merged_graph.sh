@@ -11,18 +11,22 @@ fi
 
 HOSTNAME=$(hostname)
 
-# Parse args: `full` (optional) triggers download+merge; `--profile road|gravel|walk|match` (required)
+# Parse args: `skip|merge|full` (required) is the pbf preparation; `--profile road|gravel|walk|match` (required)
 # selects the profile; `path=<dir>` (optional) is where pbfs are downloaded/kept and the graph is built (default ~/disk;
 # tools stay in ~/disk: osrm-backend, AutoRoute, traffic_dumps, and the publish dir ~/disk/share/osrm). Any order.
 usage() {
-    echo "Usage: $0 [full] --profile <road|gravel|walk|match> [path=<dir>]"
-    echo "  full - download regions and merge them (optional)"
+    echo "Usage: $0 <skip|merge|full> --profile <road|gravel|walk|match> [path=<dir>]"
+    echo "  skip|merge|full - pbf preparation (required):"
+    echo "    skip  - use the merged pbf already in path=<dir> (merged.osm.pbf, walk: merged-walk.osm.pbf)"
+    echo "    merge - merge the geofabrik extracts already in path=<dir> + ModifyOsmWays, no download"
+    echo "    full  - download the extracts into path=<dir>, then as merge"
     echo "  --profile road|gravel|walk|match - profile to build (required)"
     echo "  path=<dir> - where to download/keep pbfs and build the graph (optional, default ~/disk)"
     echo "  -h, --help - show this help"
     echo "Examples:"
     echo "  $0 full --profile walk                        # download cyprus+england+NW russia, build walk in ~/disk"
-    echo "  $0 --profile road path=/mnt/big/osrm          # rebuild road from /mnt/big/osrm/merged.osm.pbf"
+    echo "  $0 merge --profile road                       # re-merge the extracts already in ~/disk, build road"
+    echo "  $0 skip --profile road path=/mnt/big/osrm     # rebuild road from /mnt/big/osrm/merged.osm.pbf"
 }
 
 PROFILE=""
@@ -31,13 +35,18 @@ DATA_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --profile) PROFILE="$2"; shift; shift ;; # two shifts, not `shift 2`: a bare trailing --profile would loop forever
-        full) MODE="full"; shift ;;
+        skip|merge|full) MODE="$1"; shift ;;
         path=*) DATA_DIR="${1#path=}"; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown argument: $1 (a directory goes as path=<dir>)"; usage; exit 1 ;;
     esac
 done
 
+if [ -z "$MODE" ]; then
+    echo "Error: skip, merge or full is required"
+    usage
+    exit 1
+fi
 if [ "$PROFILE" != "road" ] && [ "$PROFILE" != "gravel" ] && [ "$PROFILE" != "walk" ] && [ "$PROFILE" != "match" ]; then
     usage
     exit 1
@@ -80,27 +89,73 @@ cd "$DATA_DIR/${BUILD_DIR}" || exit 1
 rm -rf "$DATA_DIR/${BUILD_DIR}"/*
 cp ~/data/AutoRouteServices/osrm/${LUA_FILE} .
 
-# Track downloaded files
-DOWNLOADED_FILES=()
+# Walk merges only the 3 extracts its tests walk in, into its own ~/disk/merged-walk.osm.pbf: ~/disk/merged.osm.pbf (all
+# regions) stays the input of road / gravel / match.
+if [ "$PROFILE" = "walk" ]; then
+    MERGED_PBF="merged-walk.osm.pbf"
+    # Walk tests (Area 9 in AutoRoute/build_and_test_areas.sh + WalkRouteDiversityTest) walk only in Cyprus, London
+    # (england) and St Petersburg / Sosnovy Bor (northwestern-fed-district). Walk on hz2 elsewhere finds no route.
+    REGIONS=(
+        europe/cyprus-latest.osm.pbf
+        europe/united-kingdom/england-latest.osm.pbf
+        russia/northwestern-fed-district-latest.osm.pbf
+    )
+else
+    MERGED_PBF="merged.osm.pbf"
+    REGIONS=(
+        europe/cyprus-latest.osm.pbf
+        russia/northwestern-fed-district-latest.osm.pbf
+        # Sarov (prod route 10507387, RussiaGravelTest) sits in the VOLGA Fed District: only a box round it is merged
+        # (see SAROV_SOURCE below).
+        russia/volga-fed-district-latest.osm.pbf
+        #UK parts
+        europe/united-kingdom/england-latest.osm.pbf
+        europe/united-kingdom/scotland-latest.osm.pbf
+        europe/austria-latest.osm.pbf
+        europe/estonia-latest.osm.pbf
+        europe/serbia-latest.osm.pbf
+        #Spain
+        europe/spain/cataluna-latest.osm.pbf
+        ##Germany
+        europe/germany/berlin-latest.osm.pbf #Berlin
+        europe/germany/brandenburg-latest.osm.pbf #around Berlin
+        europe/germany/mecklenburg-vorpommern-latest.osm.pbf
+        europe/germany/bayern-latest.osm.pbf #Munich
+        europe/germany/sachsen-latest.osm.pbf #Leipzig1
+        europe/germany/sachsen-anhalt-latest.osm.pbf #Leipzig2
+        europe/germany/thueringen-latest.osm.pbf #Leipzig3
+        europe/germany/hessen-latest.osm.pbf
+        europe/germany/rheinland-pfalz-latest.osm.pbf
+        #Czech
+#        europe/czech-republic-latest.osm.pbf
+        ##North Americas
+#        north-america/us-northeast-latest.osm.pbf
+#        north-america/canada/ontario-latest.osm.pbf
+    )
+fi
+SAROV_SOURCE="volga-fed-district-latest.osm.pbf"
 
-# Function to download with retries (supports resume with -C -)
+# Downloads https://download.geofabrik.de/<region> to $DATA_DIR/<basename>, kept there for later `merge` runs.
+# Resumes partial downloads (-C -) into <basename>.part and renames it only when complete, so a failed download never
+# replaces the extract an earlier run left.
 download_with_retry() {
-    local url=$1
+    local url="https://download.geofabrik.de/$1"
     local max_retries=5
     local retry_count=0
     local filename=$(basename "$url")
+    local part="$DATA_DIR/$filename.part"
 
     while [ $retry_count -lt $max_retries ]; do
         echo "Downloading $url (attempt $((retry_count + 1))/$max_retries)..."
         # Use -C - to resume partial downloads, increase timeout for large files
-        if curl -C - -OL --fail --retry 5 --retry-delay 10 --connect-timeout 30 --max-time 3600 "$url"; then
-            if [ -s "$filename" ]; then
+        if curl -C - -L --fail --retry 5 --retry-delay 10 --connect-timeout 30 --max-time 3600 -o "$part" "$url"; then
+            if [ -s "$part" ]; then
+                mv "$part" "$DATA_DIR/$filename"
                 echo "Successfully downloaded $filename"
-                DOWNLOADED_FILES+=("$filename")
                 return 0
             else
                 echo "Downloaded file $filename is empty, retrying..."
-                rm -f "$filename"
+                rm -f "$part"
             fi
         else
             echo "Download failed for $url"
@@ -113,74 +168,42 @@ download_with_retry() {
     done
 
     echo "WARNING: Failed to download $url after $max_retries attempts - skipping this file"
-    rm -f "$filename"  # Remove any partial download
+    rm -f "$part"  # Remove any partial download
     return 1
 }
 
-# Walk merges only the 3 extracts its tests walk in, into its own ~/disk/merged-walk.osm.pbf: ~/disk/merged.osm.pbf (all
-# regions) stays the input of road / gravel / match.
-if [ "$PROFILE" = "walk" ]; then
-    MERGED_PBF="merged-walk.osm.pbf"
-else
-    MERGED_PBF="merged.osm.pbf"
-fi
+if [ "$MODE" = "full" ] || [ "$MODE" = "merge" ]; then
+    # Files to merge, absolute paths. full: only the regions downloaded now (a failed download is skipped, as before);
+    # merge: every region must already be in $DATA_DIR.
+    MERGE_FILES=()
+    for region in "${REGIONS[@]}"; do
+        filename=$(basename "$region")
+        if [ "$MODE" = "full" ]; then
+            download_with_retry "$region" || continue
+        elif [ ! -s "$DATA_DIR/$filename" ]; then
+            echo "ERROR: $DATA_DIR/$filename not found (merge mode does not download; use full)"
+            exit 1
+        fi
+        if [ "$filename" = "$SAROV_SOURCE" ]; then
+            # The merged graph only needs the ground the request rides, so cut a complete-ways box ~130 km round Sarov
+            # (54.93426, 43.34712) and merge THAT instead of the whole 840 MB district.
+            # complete_ways, not simple: osrm-extract aborts with osmium::not_found if a way is missing any node.
+            osmium extract -b 42.3,54.2,44.4,55.7 --strategy=complete_ways --overwrite \
+                -o sarov-region.osm.pbf "$DATA_DIR/$filename" || { echo "osmium extract sarov failed"; exit 1; }
+            MERGE_FILES+=("$DATA_DIR/${BUILD_DIR}/sarov-region.osm.pbf")
+        else
+            MERGE_FILES+=("$DATA_DIR/$filename")
+        fi
+    done
 
-if [ "$MODE" == "full" ] && [ "$PROFILE" = "walk" ]; then
-    # Walk tests (Area 9 in AutoRoute/build_and_test_areas.sh + WalkRouteDiversityTest) walk only in Cyprus, London
-    # (england) and St Petersburg / Sosnovy Bor (northwestern-fed-district). Walk on hz2 elsewhere finds no route.
-    echo "Running walk download and merge (cyprus, england, northwestern-fed-district)..."
-    download_with_retry https://download.geofabrik.de/europe/cyprus-latest.osm.pbf
-    download_with_retry https://download.geofabrik.de/europe/united-kingdom/england-latest.osm.pbf
-    download_with_retry https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
-elif [ "$MODE" == "full" ]; then
-    echo "Running full download and merge..."
-    download_with_retry https://download.geofabrik.de/europe/cyprus-latest.osm.pbf
-    download_with_retry https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
-    # Sarov (prod route 10507387, RussiaGravelTest) sits in the VOLGA Fed District, not the NORTHWESTERN
-    # one above. The merged graph only needs the ground the request rides, so cut a complete-ways box
-    # ~130 km round Sarov (54.93426, 43.34712) and merge THAT instead of the whole 840 MB district.
-    # complete_ways, not simple: osrm-extract aborts with osmium::not_found if a way is missing any node.
-    if download_with_retry https://download.geofabrik.de/russia/volga-fed-district-latest.osm.pbf; then
-        osmium extract -b 42.3,54.2,44.4,55.7 --strategy=complete_ways --overwrite \
-            -o sarov-region.osm.pbf volga-fed-district-latest.osm.pbf
-        # Merge the box, not the district it came from.
-        DOWNLOADED_FILES=("${DOWNLOADED_FILES[@]/volga-fed-district-latest.osm.pbf/sarov-region.osm.pbf}")
-    fi
-    #UK parts
-    download_with_retry https://download.geofabrik.de/europe/united-kingdom/england-latest.osm.pbf
-    download_with_retry https://download.geofabrik.de/europe/united-kingdom/scotland-latest.osm.pbf
-    download_with_retry https://download.geofabrik.de/europe/austria-latest.osm.pbf
-    download_with_retry https://download.geofabrik.de/europe/estonia-latest.osm.pbf
-    download_with_retry https://download.geofabrik.de/europe/serbia-latest.osm.pbf
-
-    #Spain
-    download_with_retry https://download.geofabrik.de/europe/spain/cataluna-latest.osm.pbf
-    ##Germany
-    download_with_retry https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf #Berlin
-    download_with_retry https://download.geofabrik.de/europe/germany/brandenburg-latest.osm.pbf #around Berlin
-    download_with_retry https://download.geofabrik.de/europe/germany/mecklenburg-vorpommern-latest.osm.pbf
-    download_with_retry https://download.geofabrik.de/europe/germany/bayern-latest.osm.pbf #Munich
-    download_with_retry https://download.geofabrik.de/europe/germany/sachsen-latest.osm.pbf #Leipzig1
-    download_with_retry https://download.geofabrik.de/europe/germany/sachsen-anhalt-latest.osm.pbf #Leipzig2
-    download_with_retry https://download.geofabrik.de/europe/germany/thueringen-latest.osm.pbf #Leipzig3
-    download_with_retry https://download.geofabrik.de/europe/germany/hessen-latest.osm.pbf
-    download_with_retry https://download.geofabrik.de/europe/germany/rheinland-pfalz-latest.osm.pbf
-    #Czech
-#    download_with_retry https://download.geofabrik.de/europe/czech-republic-latest.osm.pbf
-    ##North Americas
-#    download_with_retry https://download.geofabrik.de/north-america/us-northeast-latest.osm.pbf
-#    download_with_retry https://download.geofabrik.de/north-america/canada/ontario-latest.osm.pbf
-fi
-
-if [ "$MODE" == "full" ]; then
     # Check if we have any files to merge
-    if [ ${#DOWNLOADED_FILES[@]} -eq 0 ]; then
+    if [ ${#MERGE_FILES[@]} -eq 0 ]; then
         echo "ERROR: No files were successfully downloaded!"
         exit 1
     fi
 
-    echo "Merging ${#DOWNLOADED_FILES[@]} files: ${DOWNLOADED_FILES[*]}"
-    osmium merge "${DOWNLOADED_FILES[@]}" -o merged.osm.pbf
+    echo "Merging ${#MERGE_FILES[@]} files: ${MERGE_FILES[*]}"
+    osmium merge "${MERGE_FILES[@]}" -o merged.osm.pbf
 
     if [ ! -s merged.osm.pbf ]; then
         echo "ERROR: Merge failed or produced empty file!"
@@ -200,7 +223,7 @@ else
     echo "Copying ${MERGED_PBF} from $DATA_DIR..."
     cp "$DATA_DIR/${MERGED_PBF}" merged.osm.pbf
     if [ ! -s merged.osm.pbf ]; then
-        echo "ERROR: ${MERGED_PBF} not found in $DATA_DIR or is empty! (walk: run once with full)"
+        echo "ERROR: ${MERGED_PBF} not found in $DATA_DIR or is empty! (run once with merge or full)"
         exit 1
     fi
 fi

@@ -3,7 +3,8 @@ set -x
 #sudo apt-get install -y osmium-tool
 
 # Parse arguments
-# $1 (required): part1..part6, or all (all = all parts of the profile; part4 exists for walk and match, part5-6 for match)
+# $1 (required): one part (part1..part6), a range of parts (part3..6 or part3..part6), or all (all = all parts of the
+#                profile; part4 exists for walk and match, part5-6 for match)
 # $2 (required): mld or ch - which OSRM algorithm to build (match: mld only)
 # $3 (required): skip, merge or full - how the merged part pbfs are made:
 #                skip  - use the merged part pbfs already in path=<dir> as they are (no download, no osmium)
@@ -42,8 +43,9 @@ set -x
 #sudo systemctl stop systemd-oomd.socket
 
 usage() {
-    echo "Usage: $0 <part1|...|part6|all> <mld|ch> <skip|merge|full> --profile <road|gravel|walk|match> [path=<dir>]"
-    echo "  part1..part6|all - which parts to process (required; all = every part, part4 is walk/match, part5-6 match only)"
+    echo "Usage: $0 <partN|partN..M|all> <mld|ch> <skip|merge|full> --profile <road|gravel|walk|match> [path=<dir>]"
+    echo "  partN|partN..M|all - which parts to process (required): one part (part2), a range (part3..6 = parts 3,4,5,6;"
+    echo "    part3..part6 also works) or all (every part; part4 is walk/match, part5-6 match only)"
     echo "  mld|ch - OSRM algorithm: mld (partition+customize) or ch (contract) (required; match: mld)"
     echo "  skip|merge|full - pbf preparation (required):"
     echo "    skip  - use the merged part pbfs already in path=<dir>"
@@ -56,6 +58,7 @@ usage() {
     echo "  $0 all ch full --profile road                      # download + build all road parts in ~/disk"
     echo "  $0 all ch merge --profile gravel                   # re-merge gravel parts from extracts already in ~/disk"
     echo "  $0 part2 mld skip --profile walk path=/mnt/big/osrm  # rebuild walk part2 from pbfs already in /mnt/big/osrm"
+    echo "  $0 part3..6 mld full --profile match               # download + build match parts 3, 4, 5 and 6"
 }
 
 PROFILE=""
@@ -119,8 +122,23 @@ else
     NUM_PARTS=3
 fi
 
-if [ "$PART" != "part1" ] && [ "$PART" != "part2" ] && [ "$PART" != "part3" ] && [ "$PART" != "part4" ] && [ "$PART" != "part5" ] && [ "$PART" != "part6" ] && [ "$PART" != "all" ]; then
-    echo "Error: first argument must be 'part1' .. 'part6', or 'all'"
+# PART_FROM..PART_TO: the parts built now (inclusive).
+case "$PART" in
+    all) PART_FROM=1; PART_TO=$NUM_PARTS ;;
+    part[1-6]) PART_FROM=${PART#part}; PART_TO=$PART_FROM ;;
+    part[1-6]..[1-6]|part[1-6]..part[1-6])
+        RANGE=${PART#part}
+        PART_FROM=${RANGE%%..*}
+        PART_TO=${RANGE##*..}
+        PART_TO=${PART_TO#part}
+        ;;
+    *)
+        echo "Error: first argument must be 'part1' .. 'part6', a range like 'part3..6', or 'all'"
+        exit 1
+        ;;
+esac
+if [ "$PART_FROM" -gt "$PART_TO" ] || [ "$PART_TO" -gt "$NUM_PARTS" ]; then
+    echo "Error: $PART: profile $PROFILE has parts 1..$NUM_PARTS (and a range goes low..high)"
     exit 1
 fi
 
@@ -265,7 +283,7 @@ JSON
 }
 
 for i in $(seq 1 $NUM_PARTS); do
-    if [ "$PART" = "part${i}" ] || [ "$PART" = "all" ]; then
+    if [ "$i" -ge "$PART_FROM" ] && [ "$i" -le "$PART_TO" ]; then
         DO_PART[i]=true
     else
         DO_PART[i]=false
