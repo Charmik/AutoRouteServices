@@ -478,7 +478,7 @@ function BikeCommon.make_profile(cfg)
       },
 
       route_speeds = {
-        ferry = 0
+        ferry = 0.5
       },
 
       surface_speeds = cfg.surface_speeds,
@@ -817,15 +817,23 @@ function BikeCommon.make_profile(cfg)
       result.backward_speed = 0
       return;
     end
-    if (data.route == "ferry") then
-      result.forward_speed = 0
-      result.backward_speed = 0
-      return;
-    end
     if way:get_value_by_key("seasonal") == "yes" then
       result.forward_speed = 0
       result.backward_speed = 0
       return
+    end
+    -- A ferry is the only way across some straits (Bosphorus, Dardanelles: every road crossing there is a motorway),
+    -- so banning it sent San Marino -> Kayseri (route 10546455) 6229 km around the Black Sea. It rides at
+    -- route_speeds.ferry, far below riding speed, so OSRM takes one only when the land detour is long, and the
+    -- backend charges every ferry in the route score (ScoreManager.ferryPenalty). The tagged duration is ignored:
+    -- a real ferry beats riding, which would make ferries attractive. bicycle=no ferries are already dropped by the
+    -- access check in handle_bicycle_tags.
+    if (data.route == "ferry") then
+      result.forward_mode = mode.ferry
+      result.backward_mode = mode.ferry
+      result.forward_speed = profile.route_speeds.ferry
+      result.backward_speed = profile.route_speeds.ferry
+      return;
     end
     data.way_type_allows_pushing = false
     --DEBUG: if way:id() == 442985813 then
@@ -1084,12 +1092,12 @@ function BikeCommon.make_profile(cfg)
       result.backward_speed = speed
       data.way_type_allows_pushing = true
     elseif profile.route_speeds[data.route] then
-      -- ferries (doesn't cover routes tagged using relations)
+      -- ferries (doesn't cover routes tagged using relations). Unreachable: speed_handler returns early on
+      -- route=ferry, kept in step with it.
       result.forward_mode = mode.ferry
       result.backward_mode = mode.ferry
-      -- Never use ferries for bicycle routing
-      result.forward_speed = 0
-      result.backward_speed = 0
+      result.forward_speed = profile.route_speeds[data.route]
+      result.backward_speed = profile.route_speeds[data.route]
     -- railway platforms (old tagging scheme)
     elseif data.railway and profile.platform_speeds[data.railway] then
       result.forward_speed = profile.platform_speeds[data.railway]

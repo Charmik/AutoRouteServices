@@ -262,7 +262,7 @@ local function handle_big_road_bridge_tunnel(profile, way, result, data)
   return false
 end
 
--- RouteCycle: a ferry is not part of a walk, the same ban as bike_common.lua. route_speeds.ferry = 0 alone is not
+-- RouteCycle: a ferry is not part of a walk (bikes do take ferries, see bike_common.lua). route_speeds.ferry = 0 alone is not
 -- enough: WayHandlers.ferries skips a zero speed and WayHandlers.speed then gives a foot=yes ferry the default walking
 -- speed. (Testing route 10543837 crossed the Thames on ferry way 282544341, route=ferry foot=yes.)
 local function handle_ferry(profile, way, result, data)
