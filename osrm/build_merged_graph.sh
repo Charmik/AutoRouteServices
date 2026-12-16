@@ -24,7 +24,7 @@ usage() {
     echo "  path=<dir> - where to download/keep pbfs and build the graph (optional, default ~/disk)"
     echo "  -h, --help - show this help"
     echo "Examples:"
-    echo "  $0 full --profile walk                        # download cyprus+england+NW russia, build walk in ~/disk"
+    echo "  $0 full --profile walk                        # download cyprus+england+NW russia+hessen, build walk in ~/disk"
     echo "  $0 merge --profile road                       # re-merge the extracts already in ~/disk, build road"
     echo "  $0 skip --profile road path=/mnt/big/osrm     # rebuild road from /mnt/big/osrm/merged.osm.pbf"
 }
@@ -89,16 +89,18 @@ cd "$DATA_DIR/${BUILD_DIR}" || exit 1
 rm -rf "$DATA_DIR/${BUILD_DIR}"/*
 cp ~/data/AutoRouteServices/osrm/${LUA_FILE} .
 
-# Walk merges only the 3 extracts its tests walk in, into its own ~/disk/merged-walk.osm.pbf: ~/disk/merged.osm.pbf (all
+# Walk merges only the 4 extracts its tests walk in, into its own ~/disk/merged-walk.osm.pbf: ~/disk/merged.osm.pbf (all
 # regions) stays the input of road / gravel / match.
 if [ "$PROFILE" = "walk" ]; then
     MERGED_PBF="merged-walk.osm.pbf"
     # Walk tests (Area 9 in AutoRoute/build_and_test_areas.sh + WalkRouteDiversityTest) walk only in Cyprus, London
-    # (england) and St Petersburg / Sosnovy Bor (northwestern-fed-district). Walk on hz2 elsewhere finds no route.
+    # (england), St Petersburg / Sosnovy Bor (northwestern-fed-district) and Dietzenbach (hessen,
+    # DietzenbachWalkDarkWaysTest). Walk on hz2 elsewhere finds no route.
     REGIONS=(
         europe/cyprus-latest.osm.pbf
         europe/united-kingdom/england-latest.osm.pbf
         russia/northwestern-fed-district-latest.osm.pbf
+        europe/germany/hessen-latest.osm.pbf
     )
 else
     MERGED_PBF="merged.osm.pbf"
