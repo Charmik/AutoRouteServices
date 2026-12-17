@@ -26,6 +26,7 @@ set -x
 # Prod serves road/gravel part1+part2 from shared memory (create_shared_mem.sh) and part3 with --mmap. Walk (template
 # app-prod-walk.properties): all 4 parts with mmap, no shared memory. Match (the Strava matcher's graph, match.lua, one
 # flat speed): all 6 parts with mmap on hz5 (app-prod-hz5.properties), no traffic CSV, no ModifyOsmWays.
+# Every mmap part is extracted with --spatial-node-ids (needs osrm-backend branch spatial-node-ids in ~/disk/osrm-backend).
 # Rebuild all parts together ("all"): parts of different layouts don't fit together.
 
 #/home/charm/disk/osrm-backend/build/osrm-contract -t 12 planet-part1-modified.osrm --segment-speed-file /home/charm/disk/traffic_dumps/traffic_final_gravel.csv
@@ -439,7 +440,13 @@ process_part() {
     if [ "$PROFILE" = "match" ]; then
         location_data=""
     fi
-    ~/disk/osrm-backend/build/osrm-extract -t $(nproc) ${location_data} -p ${LUA_FILE} ${pbf_file} || { echo "osrm-extract part${part_num} failed"; telegram-send "osrm-extract part${part_num} failed $(hostname)"; exit 1; }
+    # Parts prod reads with --mmap (road/gravel part3, all walk and match parts) get spatial node ids, so one area's
+    # nodes and geometry sit close together on disk. Parts in shared memory keep OSM-id order.
+    local spatial_ids=""
+    if [ "$PROFILE" = "walk" ] || [ "$PROFILE" = "match" ] || [ "$part_num" = "3" ]; then
+        spatial_ids="--spatial-node-ids"
+    fi
+    ~/disk/osrm-backend/build/osrm-extract -t $(nproc) ${spatial_ids} ${location_data} -p ${LUA_FILE} ${pbf_file} || { echo "osrm-extract part${part_num} failed"; telegram-send "osrm-extract part${part_num} failed $(hostname)"; exit 1; }
     #telegram-send "Part ${part_num} extract finished $(hostname)"
 
     #snapshot_extract ${part_num}
