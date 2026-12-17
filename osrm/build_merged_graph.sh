@@ -236,13 +236,15 @@ cp ~/data/AutoRouteServices/osrm/lib/bike_common.lua lib/
 cp ~/disk/osrm-backend/data/driving_side.geojson .
 
 
+# --spatial-node-ids (both branches): needs osrm-extract from the Charmik/osrm-backend fork with spatial_node_order.cpp;
+# extract fails loud, so an older binary never publishes a half-built graph to ~/disk/share/osrm.
 if [ "$PROFILE" = "match" ]; then
     # MLD without a speed file; fails loud (a half-built match graph must not be published to ~/disk/share/osrm).
-    ~/disk/osrm-backend/build/osrm-extract -t $(nproc) -p ${LUA_FILE} merged.osm.pbf || { echo "osrm-extract failed"; exit 1; }
+    ~/disk/osrm-backend/build/osrm-extract -t $(nproc) --spatial-node-ids -p ${LUA_FILE} merged.osm.pbf || { echo "osrm-extract failed"; exit 1; }
     ~/disk/osrm-backend/build/osrm-partition -t $(nproc) merged.osrm || { echo "osrm-partition failed"; exit 1; }
     ~/disk/osrm-backend/build/osrm-customize -t $(nproc) merged.osrm || { echo "osrm-customize failed"; exit 1; }
 else
-~/disk/osrm-backend/build/osrm-extract --location-dependent-data driving_side.geojson -p ${LUA_FILE} merged.osm.pbf || echo "osrm-extract failed"
+~/disk/osrm-backend/build/osrm-extract --spatial-node-ids --location-dependent-data driving_side.geojson -p ${LUA_FILE} merged.osm.pbf || { echo "osrm-extract failed"; exit 1; }
 if [ ! -f "$TRAFFIC_CSV" ]; then echo "ERROR: traffic CSV not found: $TRAFFIC_CSV"; exit 1; fi
 
 # MLD (partition + customize) - replaced by CH below: CH routes ~1.6-1.8x faster per JNI call
