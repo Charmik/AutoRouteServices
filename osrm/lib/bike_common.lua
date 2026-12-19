@@ -114,6 +114,12 @@ function BikeCommon.make_profile(cfg)
     'asphalt', 'paved', 'concrete', 'concrete:plates', 'concrete:lanes', 'tarmac', 'sealed', 'paving_stones'
   }
 
+  -- Off-road highway classes that are usually unpaved when no surface is tagged (cycle-network boost in
+  -- process_way): the road profile lifts one of these only with an explicit road surface, gravel lifts a bare one.
+  local unsurfaced_by_default = Set {
+    'track', 'path', 'footway', 'bridleway', 'pedestrian'
+  }
+
   -- Whether a cycle way/path (bicycle=designated footway/path, or a cycleway/designated lane) qualifies
   -- for the cycleway-like speed boost. The surface gate is the only per-profile difference, kept here so
   -- the boost branches themselves stay shared (not copied):
@@ -1882,8 +1888,8 @@ function BikeCommon.make_profile(cfg)
         end
       end
 
+      local speed_boost = get_cycle_network_speed_boost(way, relations, profile)
       if is_good_cycling_infrastructure then
-        local speed_boost = get_cycle_network_speed_boost(way, relations, profile)
         if speed_boost > 1.0 then
           if cfg.profile == "gravel" then
             -- Gravel: gently prefer an UNPAVED gravel road that carries a signed cycle route over unsigned
@@ -1924,6 +1930,52 @@ function BikeCommon.make_profile(cfg)
               result.backward_mode = mode.cycling
             end
           end
+        end
+      elseif speed_boost > 1.0 and cfg.profile == "road" and data.highway
+          and (is_road_surface(data.surface) or (not data.surface and not unsurfaced_by_default[data.highway])) then
+        -- Road: any other highway on a signed cycle route (e.g. the B1 primary, way 149028841, on EuroVelo 8)
+        -- gets a smaller boost than real cycling infrastructure: the network multiplier minus 1 (lcn 1.5 ..
+        -- icn 1.8, unknown network 2.0) on the same min(default_speed, speed) base. The relation's state
+        -- (proposed etc.) is not checked. Roads the safety rules slowed down (busy primary, service) are
+        -- lifted by the same factor. Not lifted:
+        --   - a direction at speed 0 (bicycle=no, motorway) stays closed, unlike the fallback above;
+        --   - a pushed direction (pushing_bike: against a oneway, dismount, steps): its speed is calibrated
+        --     for the traffic CSV multiplier (see bike_push_handler), so only ridden directions are boosted;
+        --   - an explicitly unpaved way: the same rule as the unpaved cycleway above (Pediaios, way 202730636);
+        --   - a track/path/footway/bridleway/pedestrian with no surface tag (usually unpaved);
+        --   - ferries (route=ferry has no highway tag) keep their deliberately low speed;
+        --   - a way already faster than the boosted speed (bicycle=designated path, cyclestreet at 50) is
+        --     never slowed down by it.
+        -- Gravel has its own branch below (unpaved ways only).
+        local reduced_boost = speed_boost - 1.0
+        if result.forward_speed > 0
+            and (result.forward_mode == mode.cycling or result.forward_mode == mode.highway_cycling) then
+          result.forward_speed = math.max(result.forward_speed,
+              math.min(result.forward_speed, profile.default_speed) * reduced_boost)
+        end
+        if result.backward_speed > 0
+            and (result.backward_mode == mode.cycling or result.backward_mode == mode.highway_cycling) then
+          result.backward_speed = math.max(result.backward_speed,
+              math.min(result.backward_speed, profile.default_speed) * reduced_boost)
+        end
+      elseif speed_boost > 1.0 and cfg.profile == "gravel" and data.highway
+          and ((data.surface and not paved_surfaces[data.surface])
+               or (not data.surface and unsurfaced_by_default[data.highway])) then
+        -- Gravel: any other UNPAVED highway on a signed cycle route (unpaved path/unclassified/service/bridleway,
+        -- a bare track or path) gets half the good-infrastructure bonus on its own speed: lcn +5%, rcn +10%,
+        -- ncn +15%, icn +20%, unknown network +30%, under the same 40 km/h ceiling. Paved ways (and untagged
+        -- road classes, assumed paved) are never lifted, as in the branch above (Leipzig). Only ridden
+        -- directions are lifted, and never slowed down: a 50 km/h GRAVEL_SPEED1 way stays at 50, not the cap.
+        -- The rough-smoothness ceiling below still applies afterwards.
+        local half_bonus = 1 + (1.10 + (speed_boost - 2.5) - 1) / 2   -- lcn 1.05 / rcn 1.10 / ncn 1.15 / icn 1.20
+        local cap = cfg.default_speed * 4                            -- 40 km/h ceiling
+        if result.forward_speed > 0
+            and (result.forward_mode == mode.cycling or result.forward_mode == mode.highway_cycling) then
+          result.forward_speed = math.max(result.forward_speed, math.min(result.forward_speed * half_bonus, cap))
+        end
+        if result.backward_speed > 0
+            and (result.backward_mode == mode.cycling or result.backward_mode == mode.highway_cycling) then
+          result.backward_speed = math.max(result.backward_speed, math.min(result.backward_speed * half_bonus, cap))
         end
       end
     end
