@@ -36,7 +36,8 @@ if [ "$PROFILE" = "walk" ]; then
   LUA_FILE="foot.lua"
   OUT_DIR="${OSRM_WALK_DATA_DIR:-$HOME/data/osrm_walk}"
   # Walk preferences (foot heatmap, parks, water, big roads) come as *x / /x multipliers in traffic_dump_walk.csv
-  # from the same TrafficDumpCsvTask run (-> traffic_final_walk.csv).
+  # from the same TrafficDumpCsvTask run (-> traffic_final_walk.csv); dark ground in a walked quarter as an absolute
+  # crawl (WalkCsvRates.DARK_WALKED_SPEED), so foot.lua's hiking-route boost cannot lift it.
 elif [ "$PROFILE" = "gravel" ]; then
   LUA_FILE="gravel.lua"
   OUT_DIR="${OSRM_GRAVEL_DATA_DIR:-$HOME/data/osrm_gravel}"

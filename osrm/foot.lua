@@ -6,11 +6,14 @@
 --   * primary bridges and tunnels without a sidewalk are not walkable (a trunk is unroutable without
 --     explicit foot access anyway, as upstream);
 --   * a traffic signal ADDS its penalty to the turn instead of overwriting it;
---   * ferries are not walkable, as in the bike profiles.
+--   * ferries are not walkable, as in the bike profiles;
+--   * a way on a signed walking route (route=hiking/foot relation) is faster, see hiking_network_boost.
 -- Preferences (heatmap, parks, water, big roads) are not here: they come from the per-segment
 -- traffic_final_walk.csv (TrafficDumpCsvTask / WalkCsvRates) applied by osrm-customize.
 
-api_version = 2
+-- RouteCycle: 3 instead of upstream's 2, so process_way gets the way's relations (hiking routes). Turns, segments
+-- and nodes are handled the same as in 2.
+api_version = 3
 
 Set = require('lib/set')
 Sequence = require('lib/sequence')
@@ -128,6 +131,11 @@ function setup()
       man_made = {
         pier            = walking_speed
       }
+    },
+
+    -- RouteCycle: relations handed to process_way (hiking_network_boost)
+    relation_types = Sequence {
+      'route'
     },
 
     -- RouteCycle: no ferries, see handle_ferry
@@ -271,8 +279,48 @@ local function handle_ferry(profile, way, result, data)
   end
 end
 
+-- RouteCycle: a signed walking route (type=route, route=hiking or route=foot) is a way walkers are meant to take, so
+-- every walkable way on one is faster, about 2x like the cycle-network boost of the bike profiles (bike_common.lua):
+-- lwn 1.9, rwn 2.0, nwn 2.1, iwn 2.2; a missing or unknown network (Cyprus has 40 such trails, plus typos like rnw)
+-- counts as local. The best relation of the way wins. Superroutes (E4 as a whole) hold routes, not ways, so the
+-- route relation itself decides (E4 in Cyprus, r157354, is network=nwn). The relation's state and the member's role
+-- (alternative, excursion, approach) are not checked, nor are route=running / fitness_trail loops. Roads on a route are
+-- lifted too: the walk CSV still multiplies them afterwards (0.48 on a big road with no sidewalk), and its dark rows are
+-- an absolute crawl that replaces this speed (WalkCsvRates.DARK_WALKED_SPEED).
+local hiking_route_types = Set { 'hiking', 'foot' }
+local hiking_network_boosts = { lwn = 1.9, rwn = 2.0, nwn = 2.1, iwn = 2.2 }
+local default_hiking_boost = 1.9
+
+local function hiking_network_boost(way, relations)
+  local boost = 1.0
+  if not relations then
+    return boost
+  end
+  for _, rel_id in ipairs(relations:get_relations(way)) do
+    local rel = relations:relation(rel_id)
+    if rel:get_value_by_key('type') == 'route' and hiking_route_types[rel:get_value_by_key('route')] then
+      boost = math.max(boost, hiking_network_boosts[rel:get_value_by_key('network')] or default_hiking_boost)
+    end
+  end
+  return boost
+end
+
+-- Lifts only walked directions with a speed: a closed direction (speed 0, inaccessible) or a ferry stays as it is.
+local function apply_hiking_network_boost(way, result, relations)
+  local boost = hiking_network_boost(way, relations)
+  if boost <= 1.0 then
+    return
+  end
+  if result.forward_mode == mode.walking and result.forward_speed > 0 then
+    result.forward_speed = result.forward_speed * boost
+  end
+  if result.backward_mode == mode.walking and result.backward_speed > 0 then
+    result.backward_speed = result.backward_speed * boost
+  end
+end
+
 -- main entry point for processsing a way
-function process_way(profile, way, result)
+function process_way(profile, way, result, relations)
   -- the intial filtering of ways based on presence of tags
   -- affects processing times significantly, because all ways
   -- have to be checked.
@@ -363,7 +411,12 @@ function process_way(profile, way, result)
     WayHandlers.weights
   }
 
-  WayHandlers.run(profile, way, result, data, handlers)
+  if WayHandlers.run(profile, way, result, data, handlers) == false then
+    return
+  end
+
+  -- RouteCycle: signed walking routes are faster
+  apply_hiking_network_boost(way, result, relations)
 end
 
 function process_turn (profile, turn)
