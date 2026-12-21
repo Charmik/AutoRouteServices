@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
 """ Viewer for the area pipeline: pick areas/tiles from results/, see every road on a map, check it.
 
-    Scans $SURFACE_ML_DATA/area/results/*/ on every index request, so newly finished tiles show up on reload.
-      GET  /                      the page (index.html next to this file)
-      GET  /api/index             areas (from areas.txt) and the result tiles with their summary
-      GET  /api/tile/<x_y_z>      roads of one tile: prediction + geometry + a few tags (gzip)
-      GET  /api/crop/<x_y_z>/<id> the 30 m patch the model saw at the middle of the road (JPEG, road runs up)
-      GET  /api/verdicts          your saved checks
-      POST /api/verdict           {"id":..., "tile":..., "v": "paved"|"unpaved"|"unsure"|null}
-    Verdicts are appended to $SURFACE_ML_DATA/area/verdicts.jsonl (last line per road wins).
+    Two result sets, picked with ?src= on every API call (the page passes its own ?src=):
+      esri (default): $SURFACE_ML_DATA/area/results/,      Esri model on Esri imagery
+      naip:           $SURFACE_ML_DATA/area/results_naip/, NAIP model on NAIP imagery (US)
+    The result folder is rescanned when it changes, so newly finished tiles show up on reload.
+      GET  /                         the page (index.html next to this file)
+      GET  /api/index?src=           areas (from areas.txt) and the result tiles with their summary
+      GET  /api/tile/<x_y_z>?src=    roads of one tile: prediction + geometry + a few tags (gzip)
+      GET  /api/crop/<x_y_z>/<id>?src=[&k=i]  a 30 m patch as the model saw it (JPEG, road runs up): the middle
+                                     one, or for naip patch i of the road (0 .. n_patches-1)
+      GET  /api/verdicts             your saved checks
+      POST /api/verdict              {"id":..., "tile":..., "v": "paved"|"unpaved"|"unsure"|null, "src":...}
+    Verdicts are appended to $SURFACE_ML_DATA/area/verdicts.jsonl (last line per road wins; the truth about a
+    road does not depend on the imagery, so both sources share them).
 
-    Crops: the imagery archives are tar.zst and cannot be read at random, so the Esri tiles a crop needs are
-    taken from the old shared tile cache, else from a small viewer cache, else fetched from Esri once.
+    Esri crops: the imagery archives are tar.zst and cannot be read at random, so the Esri tiles a crop needs
+    are taken from the old shared tile cache, else from a small viewer cache, else fetched from Esri once.
+    NAIP crops: the NAIP archives are plain tars of the stored windows; the first crop of a tile indexes its
+    tar once (member offsets + manifest, cached in $SURFACE_ML_FAST/viewer_naip/), then every window is one
+    small read. No request leaves the machine.
 
     Usage: server.py [--port 8091] [--host 0.0.0.0]
 """
@@ -23,7 +31,9 @@ import json
 import math
 import pathlib
 import sys
+import tarfile
 import threading
+import urllib.parse
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -40,6 +50,10 @@ VERDICTS = C.ROOT / 'verdicts.jsonl'
 TILE_CACHE = C.FAST / 'viewer_tiles'
 PATCH_M, PATCH_PX = 30.0, 128     # what predict.py feeds the model
 TAGS = ['name', 'tracktype', 'service', 'smoothness', 'access', 'lit']
+RES = {'esri': C.RESULTS, 'naip': C.ROOT / 'results_naip'}
+NAIP_IMG = C.IMAGERY / 'naip'
+NAIP_IDX = C.FAST / 'viewer_naip'
+MAX_TILES = 60     # the page loads at most this many tiles at once
 lock = threading.Lock()
 http = requests.Session()
 http.headers['User-Agent'] = 'surface-ml-viewer'
@@ -47,10 +61,25 @@ http.headers['User-Agent'] = 'surface-ml-viewer'
 
 # ---------------------------------------------------------------- data
 
-def index():
+_index_cache = {}
+
+
+def index(src='esri'):
+    """ cached until the result folder changes (a finished tile adds a folder) """
+    key = (src, RES[src].stat().st_mtime if RES[src].exists() else 0)
+    with lock:
+        if key in _index_cache:
+            return _index_cache[key]
+    out = _index(src)
+    with lock:
+        _index_cache[key] = out
+    return out
+
+
+def _index(src):
     areas = C.read_areas()
     tiles = {}
-    for d in sorted(C.RESULTS.glob('*/')):
+    for d in sorted(RES[src].glob('*/')) if RES[src].exists() else []:
         if not (d / '.done').exists():
             continue
         try:
@@ -63,16 +92,17 @@ def index():
         w, so, e, n = C.tile_bounds(x, y, z)
         tiles[d.name] = dict(roads=s.get('roads', 0), paved=s.get('paved_ge_05', 0), bounds=[w, so, e, n],
                              finished=s.get('finished_at'))
-    return dict(areas={a: [C.name(t) for t in v['tiles']] for a, v in areas.items()}, tiles=tiles)
+    return dict(src=src, max_tiles=MAX_TILES, areas={a: [C.name(t) for t in v['tiles']] for a, v in areas.items()},
+                tiles=tiles)
 
 
 _tile_cache = {}
 
 
-def tile_json(tn):
+def tile_json(tn, src='esri'):
     """ gzip'd JSON of one result tile, cached until pred.csv changes """
-    pred = C.RESULTS / tn / 'pred.csv'
-    key = (tn, pred.stat().st_mtime)
+    pred = RES[src] / tn / 'pred.csv'
+    key = (src, tn, pred.stat().st_mtime)
     with lock:
         if key in _tile_cache:
             return _tile_cache[key]
@@ -95,7 +125,7 @@ def tile_json(tn):
             if isinstance(v, str) and v:
                 rec[tg] = v
         out.append(rec)
-    body = gzip.compress(json.dumps(dict(tile=tn, roads=out), separators=(',', ':')).encode(), 5)
+    body = gzip.compress(json.dumps(dict(tile=tn, src=src, roads=out), separators=(',', ':')).encode(), 5)
     with lock:
         _tile_cache.clear() if len(_tile_cache) > 40 else None
         _tile_cache[key] = body
@@ -168,6 +198,70 @@ def crop(tn, osm_id):
     return buf.getvalue()
 
 
+_naip_idx = {}
+_naip_locks = {}
+
+
+def naip_index(tn):
+    """ {osm_id: [[k, bearing, gsd, file], ...]} and {member: (offset, size)} of a tile's NAIP tar """
+    with lock:
+        hit = _naip_idx.get(tn)
+        tl = _naip_locks.setdefault(tn, threading.Lock())
+    if hit:
+        return hit
+    with tl:     # the page asks for several patches of a new tile at once: index its tar only once
+        with lock:
+            hit = _naip_idx.get(tn)
+        if hit:
+            return hit
+        return _naip_build(tn)
+
+
+def _naip_build(tn):
+    tar = NAIP_IMG / f'{tn}.tar'
+    cache = NAIP_IDX / f'{tn}.json'
+    if cache.exists() and cache.stat().st_mtime >= tar.stat().st_mtime:
+        d = json.loads(cache.read_text())
+    else:
+        d = {'man': {}, 'mem': {}}
+        with tarfile.open(tar) as tf:
+            for m in tf:
+                if m.name == 'manifest.jsonl':
+                    for ln in tf.extractfile(m):
+                        r = json.loads(ln)
+                        d['man'][str(r['osm_id'])] = r.get('windows') or []
+                elif m.isfile():
+                    d['mem'][m.name] = [m.offset_data, m.size]
+        NAIP_IDX.mkdir(parents=True, exist_ok=True)
+        C.write_atomic(cache, json.dumps(d, separators=(',', ':')), 'w')
+    with lock:
+        if len(_naip_idx) > 20:
+            _naip_idx.clear()
+        _naip_idx[tn] = d
+    return d
+
+
+def naip_crop(tn, osm_id, k=None):
+    """ patch k (index into the road's stored windows; default the middle one), cut as predict.py's NaipBags """
+    d = naip_index(tn)
+    wins = d['man'].get(str(osm_id))
+    if not wins:
+        return None
+    i = round((len(wins) - 1) / 2) if k is None else k
+    if not 0 <= i < len(wins):
+        return None
+    _k, bearing, gsd, f = wins[i]
+    off, size = d['mem'][f'w/{f}']
+    with open(NAIP_IMG / f'{tn}.tar', 'rb') as fh:
+        fh.seek(off)
+        raw = fh.read(size)
+    win = PIL.Image.open(io.BytesIO(raw)).convert('RGB')
+    patch = cut_patch(win, gsd, bearing, PATCH_M, PATCH_PX)
+    buf = io.BytesIO()
+    patch.save(buf, format='JPEG', quality=92)
+    return buf.getvalue()
+
+
 def verdicts():
     out = {}
     for r in C.read_jsonl(VERDICTS):
@@ -195,25 +289,33 @@ class H(BaseHTTPRequestHandler):
         self.send(code, json.dumps(obj, separators=(',', ':')).encode(), 'application/json')
 
     def do_GET(self):
-        path = self.path.split('?', 1)[0]
+        path, _, qs = self.path.partition('?')
+        q = urllib.parse.parse_qs(qs)
+        src = q.get('src', ['esri'])[0]
         try:
+            if src not in RES:
+                raise ValueError(src)
             if path in ('/', '/index.html'):
                 return self.send(200, (HERE / 'index.html').read_bytes(), 'text/html; charset=utf-8')
             if path == '/api/index':
-                return self.js(index())
+                return self.js(index(src))
             if path == '/api/verdicts':
                 return self.js(verdicts())
             parts = path.strip('/').split('/')
             if len(parts) == 3 and parts[:2] == ['api', 'tile']:
                 tn = parts[2]
                 C.parse_name(tn)
-                if not (C.RESULTS / tn / '.done').exists():
+                if not (RES[src] / tn / '.done').exists():
                     return self.js({'error': 'no such tile'}, 404)
-                return self.send(200, tile_json(tn), 'application/json', gz=True)
+                return self.send(200, tile_json(tn, src), 'application/json', gz=True)
             if len(parts) == 4 and parts[:2] == ['api', 'crop']:
                 tn, oid = parts[2], int(parts[3])
                 C.parse_name(tn)
-                b = crop(tn, oid)
+                if src == 'naip':
+                    k = int(q['k'][0]) if 'k' in q else None
+                    b = naip_crop(tn, oid, k)
+                else:
+                    b = crop(tn, oid)
                 if b is None:
                     return self.js({'error': 'no crop'}, 404)
                 return self.send(200, b, 'image/jpeg', cache='max-age=86400')
@@ -234,7 +336,8 @@ class H(BaseHTTPRequestHandler):
             r = json.loads(self.rfile.read(n))
             rec = dict(id=int(r['id']), tile=str(r.get('tile', ''))[:32],
                        v=r.get('v') if r.get('v') in ('paved', 'unpaved', 'unsure') else None,
-                       p=r.get('p') if isinstance(r.get('p'), (int, float)) else None, at=time.strftime('%FT%T'))
+                       p=r.get('p') if isinstance(r.get('p'), (int, float)) else None,
+                       src=r.get('src') if r.get('src') in RES else 'esri', at=time.strftime('%FT%T'))
             C.parse_name(rec['tile'])
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
             return self.js({'error': 'bad request'}, 400)
@@ -255,7 +358,7 @@ def main():
     ap.add_argument('--port', type=int, default=8091)
     a = ap.parse_args()
     srv = ThreadingHTTPServer((a.host, a.port), H)
-    print(f'serving on http://{a.host}:{a.port}/  (results: {C.RESULTS})', flush=True)
+    print(f'serving on http://{a.host}:{a.port}/  (results: {RES})', flush=True)
     srv.serve_forever()
 
 

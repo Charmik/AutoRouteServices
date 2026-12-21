@@ -89,14 +89,17 @@ body{margin:0}
 canvas{height:min(72vh,760px)}
 canvas.boxing{cursor:crosshair}
 .zoombtns button{font-size:14px}
+.strip{display:flex;gap:4px;margin-top:6px;flex-wrap:wrap}
+.strip img{width:96px;height:96px;border-radius:3px;border:1px solid var(--line)}
 </style></head><body>
 <div class="wrap">
   <header>
     <h1>Untagged roads: paved or unpaved</h1>
-    <p class="lede">Results of the area pipeline: every road with no <code>surface</code> tag, scored by the Esri model. The boxes on the map are finished tiles. <b>Click a box</b> to load its roads (click again to drop it), <b>shift-drag</b> to take every tile in a rectangle (alt + shift-drag to drop them), or pick a whole area above the map. Then click a road to see the patch the model saw and to check it.</p>
+    <p class="lede">Results of the area pipeline: every road with no <code>surface</code> tag, scored by the <span class="srcn">Esri</span> model on <span class="srcn">Esri</span> imagery. The boxes on the map are finished tiles. <b>Click a box</b> to load its roads (click again to drop it), <b>shift-drag</b> to take every tile in a rectangle (alt + shift-drag to drop them), or pick a whole area above the map. Then click a road to see the patch the model saw and to check it.</p>
   </header>
 
   <div class="bar">
+    <div class="fld"><span>Imagery</span><div class="seg" id="f-src"><button data-v="esri">Esri</button><button data-v="naip">NAIP (US)</button></div></div>
     <div class="fld"><span>Jump to area</span><div class="seg" id="f-area"></div></div>
     <div class="fld"><span>Show</span><select id="f-show">
       <option value="all">All roads</option>
@@ -123,7 +126,7 @@ canvas.boxing{cursor:crosshair}
       <div class="attr" id="attr">© OpenStreetMap contributors</div>
       <div class="legend"><span>p(paved)</span><div class="ramp"></div><div class="ends"><span>0 unpaved</span><span>1 paved</span></div></div>
     </div>
-    <aside class="card" id="card"><p class="empty">Click a road to see its Esri patch, score and links.</p></aside>
+    <aside class="card" id="card"><p class="empty">Click a road to see its <span class="srcn">Esri</span> patches, score and links.</p></aside>
   </div>
 
   <div class="tablebox"><table id="tbl"><thead><tr>
@@ -133,8 +136,8 @@ canvas.boxing{cursor:crosshair}
 
   <div class="notes">
     <p><b>Map.</b> Zoomed out, each tile box is shaded by its share of roads predicted paved. Roads show as dots once you zoom in to a tile, and as lines closer in. Scroll or pinch to zoom, from the whole world down to single roads; 🌐 zooms all the way out, ⟲ back to the selected tiles.</p>
-    <p><b>Score.</b> p(paved) from the Esri model (results_r2) over up to 4 patches along the way; ≥ 0.5 counts as paved. Roads: no <code>surface</code> tag, no track or path except track grade1, at least 20 m, no private access or parking aisles/driveways. A way belongs to the tile holding its midpoint.</p>
-    <p><b>The patch</b> is the 30 × 30 m Esri crop at the middle of the way, cut the same way the model's input is, road running up.</p>
+    <p><b>Score.</b> p(paved) from the <span class="srcn">Esri</span> model over up to 4 patches along the way; ≥ 0.5 counts as paved. Roads: no <code>surface</code> tag, no track or path except track grade1, at least 20 m, no private access or parking aisles/driveways. A way belongs to the tile holding its midpoint.</p>
+    <p><b>The patch</b> is the 30 × 30 m <span class="srcn">Esri</span> crop at the middle of the way, cut the same way the model's input is, road running up. With NAIP, the strip under it shows every patch the model scored, in order along the way.</p>
     <p><b>Keys.</b> With a road selected: <kbd>P</kbd> paved, <kbd>U</kbd> unpaved, <kbd>X</kbd> can't tell, <kbd>N</kbd> next road in the list. Verdicts are saved on the server (<code>area/verdicts.jsonl</code>).</p>
     <p class="status" id="dbstatus"></p>
   </div>
@@ -145,7 +148,15 @@ canvas.boxing{cursor:crosshair}
 const $ = id=>document.getElementById(id);
 const css = n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const IDX = await (await fetch('api/index')).json();
+const SRC = new URLSearchParams(location.search).get('src')==='naip' ? 'naip' : 'esri';
+const SRCN = SRC==='naip' ? 'NAIP' : 'Esri';
+const Q = '?src='+SRC;
+document.querySelectorAll('.srcn').forEach(e=>e.textContent=SRCN);
+document.title = `Untagged roads (${SRCN})`;
+$('f-src').querySelectorAll('button').forEach(b=>{ b.setAttribute('aria-pressed', b.dataset.v===SRC);
+  b.onclick=()=>{ if(b.dataset.v!==SRC) location.href = location.pathname + (b.dataset.v==='naip'?'?src=naip':'') + location.hash; }; });
+const IDX = await (await fetch('api/index'+Q)).json();
+const MAXT = IDX.max_tiles || 60;
 const TILES = IDX.tiles;
 const AREAS = Object.fromEntries(Object.entries(IDX.areas).map(([a,ts])=>[a,ts.filter(t=>TILES[t])]).filter(([,ts])=>ts.length));
 const checks = new Map(Object.entries(await (await fetch('api/verdicts')).json()));
@@ -176,13 +187,16 @@ function drawSelbar(){
 $('f-area').innerHTML = Object.keys(AREAS).map(a=>`<button data-v="${esc(a)}" title="${AREAS[a].length} tiles · shift-click to add">${esc(a)}</button>`).join('') + `<button data-v="*">All</button>`;
 $('f-area').addEventListener('click',e=>{ const b=e.target.closest('button'); if(!b) return;
   const ts=b.dataset.v==='*'?Object.keys(TILES):AREAS[b.dataset.v];
-  setTiles(e.shiftKey ? new Set([...st.tiles,...ts]) : new Set(ts)).then(()=>zoomTo(bounds(ts))); });
+  const ns=e.shiftKey ? new Set([...st.tiles,...ts]) : new Set(ts);
+  if(ns.size>MAXT){ zoomTo(bounds(ts)); hint(`${b.dataset.v==='*'?'All':esc(b.dataset.v)}: ${ts.length} tiles, too many to load at once (max ${MAXT}). Zoomed to them: click tiles or shift-drag a smaller rectangle.`); return; }
+  setTiles(ns).then(()=>zoomTo(bounds(ts))); });
 let loading=0;
 async function setTiles(s){
+  if(s.size>MAXT){ hint(`${s.size} tiles is too many to load at once (max ${MAXT}): zoom in and click tiles, or shift-drag a smaller rectangle.`); return; }
   st.tiles=s; writeHash(); drawSelbar();
   const need=[...s].filter(k=>!loaded.has(k));
   if(need.length){ loading++; hint(`Loading ${need.length} tile(s)…`); let done=0;
-    await Promise.all(need.map(async k=>{ const j=await (await fetch('api/tile/'+k)).json();
+    await Promise.all(need.map(async k=>{ const j=await (await fetch('api/tile/'+k+Q)).json();
       for(const r of j.roads){ r.nm=r.name; r.mid=r.g[Math.floor(r.g.length/2)]; r.m=r.g.map(merc); r.mm=merc(r.mid);
         let x0=1,y0=1,x1=0,y1=0; for(const [x,y] of r.m){ if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; } r.bb=[x0,y0,x1,y1]; }
       loaded.set(k,j.roads); done++; hint(`Loading tiles… ${done}/${need.length}`); }));
@@ -328,13 +342,14 @@ function choose(r,zoomTo){
   const tags=['tracktype','service','smoothness','access','lit'].filter(k=>r[k]).map(k=>`${k}=${esc(r[k])}`).join(' · ');
   $('card').innerHTML = `
     <h2>${esc(r.nm)||'Unnamed '+esc(r.k)} <span style="color:var(--muted);font:400 13px var(--mono)">way ${r.id}</span></h2>
-    <div><img class="thumb" src="api/crop/${r.t}/${r.id}" width="256" height="256" alt="Esri patch of way ${r.id}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'thumbnote',textContent:'No Esri patch for this way.'}))"><div class="thumbnote">30 × 30 m Esri patch at the middle of the way, road runs up.</div></div>
+    <div><img class="thumb" src="api/crop/${r.t}/${r.id}${Q}" width="256" height="256" alt="${SRCN} patch of way ${r.id}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'thumbnote',textContent:'No ${SRCN} patch for this way.'}))"><div class="thumbnote">30 × 30 m ${SRCN} patch at the middle of the way, road runs up.</div>
+    ${SRC==='naip'&&r.n>1?`<div class="strip">${Array.from({length:r.n},(_,i)=>`<img src="api/crop/${r.t}/${r.id}${Q}&k=${i}" width="96" height="96" alt="patch ${i+1} of ${r.n}" title="patch ${i+1} of ${r.n}">`).join('')}</div><div class="thumbnote">All ${r.n} patches the model scored, in order along the way.</div>`:''}</div>
     <dl class="kv">
       <dt>Class</dt><dd>${esc(r.k)}</dd>
       ${tags?`<dt>Tags</dt><dd>${tags}</dd>`:''}
       <dt>p(paved)</dt><dd>${fmt(r.p)}${meter(r.p)} ${r.p==null?'':r.p>=.5?'paved':'unpaved'}</dd>
       <dt>Patches</dt><dd>${r.n??'—'} · ${r.len} m</dd>
-      <dt>Esri image</dt><dd>${dfmt(r.d)} · z${r.z??'?'}</dd>
+      <dt>${SRCN} image</dt><dd>${dfmt(r.d)}${SRC==='esri'?` · z${r.z??'?'}`:''}</dd>
       <dt>Tile</dt><dd>${r.t}</dd>
       <dt>Middle point</dt><dd>${lat.toFixed(5)}, ${lon.toFixed(5)}</dd>
     </dl>
@@ -365,7 +380,7 @@ async function mark(v){
   const r=st.sel; if(!r||saving) return; saving=true;
   const nv = mine(r)===v ? null : v;
   try{
-    const res=await fetch('api/verdict',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:r.id,tile:r.t,v:nv,p:r.p})});
+    const res=await fetch('api/verdict',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:r.id,tile:r.t,v:nv,p:r.p,src:SRC})});
     if(!res.ok) throw new Error(res.status);
     if(nv) checks.set(String(r.id),{id:r.id,v:nv}); else checks.delete(String(r.id));
     $('dbstatus').textContent=`${checks.size} verdicts saved.`;
@@ -409,14 +424,15 @@ document.querySelector('#tbl tbody').addEventListener('click',e=>{const tr=e.tar
 document.querySelector('#tbl tbody').addEventListener('keydown',e=>{if(e.key==='Enter'){e.target.click();}});
 $('more').onclick=()=>{st.limit+=300; update();};
 document.querySelectorAll('#tbl th[data-k]').forEach(th=>{const go=()=>{const k=th.dataset.k; st.sortDir=st.sortK===k?-st.sortDir:1; st.sortK=k; update();}; th.onclick=go; th.onkeydown=e=>{if(e.key==='Enter')go();};});
-function update(){ vis=rows(); if(st.sel && !vis.includes(st.sel)) { st.sel=null; $('card').innerHTML='<p class="empty">Click a road to see its Esri patch, score and links.</p>'; } summary(vis); table(vis); draw(); }
+function update(){ vis=rows(); if(st.sel && !vis.includes(st.sel)) { st.sel=null; $('card').innerHTML=`<p class="empty">Click a road to see its ${SRCN} patches, score and links.</p>`; } summary(vis); table(vis); draw(); }
 window.addEventListener('resize',()=>{size(); draw();});
 
 // ---- start: tiles from the URL (#t=a,b), else nothing selected and the view on every result tile
 $('dbstatus').textContent=`${checks.size} verdicts saved.`;
 size();
 const h=new URLSearchParams(location.hash.slice(1)).get('t');
-const start=new Set((h||'').split(',').filter(k=>TILES[k]));
+let start=new Set((h||'').split(',').filter(k=>TILES[k]));
+if(start.size>MAXT) start=new Set([...start].slice(0,MAXT));
 t=d3.zoomIdentity; sel.call(zoom.transform,d3.zoomIdentity.scale(kMin()));
 drawSelbar(); await setTiles(start);
 const ts=start.size?[...start]:Object.keys(TILES);
