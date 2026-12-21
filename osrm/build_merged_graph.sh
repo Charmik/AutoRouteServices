@@ -84,6 +84,18 @@ else
 fi
 echo "Building merged graph: profile=$PROFILE build_dir=$BUILD_DIR lua=$LUA_FILE port=$ROUTED_PORT"
 
+# Check that AutoRoute compiles before wiping the build dir and downloading large files (ModifyOsmWays runs from it in
+# merge/full, for every profile)
+if [ "$MODE" = "full" ] || [ "$MODE" = "merge" ]; then
+    echo "Checking AutoRoute compilation..."
+    cd ~/disk/AutoRoute || exit 1
+    if ! mvn compile; then
+        telegram-send "AutoRoute compilation failed $(hostname)"
+        exit 1
+    fi
+    echo "AutoRoute compilation successful"
+fi
+
 mkdir -p "$DATA_DIR/${BUILD_DIR}"
 cd "$DATA_DIR/${BUILD_DIR}" || exit 1
 rm -rf "$DATA_DIR/${BUILD_DIR}"/*
@@ -136,6 +148,16 @@ else
     )
 fi
 SAROV_SOURCE="volga-fed-district-latest.osm.pbf"
+
+# Surfaces predicted from aerial images, US and Cyprus ways: ModifyOsmWays gets them when a US extract is merged.
+AERIAL_SURFACES=""
+if [ "$MODE" != "skip" ] && [[ " ${REGIONS[*]} " == *" north-america/us"* || " ${REGIONS[*]} " == *" north-america-latest"* ]]; then
+    AERIAL_SURFACES="/home/$USER/data/AutoRouteServices/surface_ML/surface_all.csv.gz"
+    if [ ! -s "$AERIAL_SURFACES" ]; then
+        echo "ERROR: aerial surfaces not found: $AERIAL_SURFACES"
+        exit 1
+    fi
+fi
 
 # Downloads https://download.geofabrik.de/<region> to $DATA_DIR/<basename>, kept there for later `merge` runs.
 # Resumes partial downloads (-C -) into <basename>.part and renames it only when complete, so a failed download never
@@ -215,7 +237,7 @@ if [ "$MODE" = "full" ] || [ "$MODE" = "merge" ]; then
     ls -la merged.osm.pbf
 
     cd ~/disk/AutoRoute
-    mvn compile && MAVEN_OPTS="-XX:+UseParallelGC -XX:MaxRAMPercentage=90" mvn exec:java -Dexec.mainClass="com.autoroute.osm.ModifyOsmWays" -Dexec.args="$DATA_DIR/${BUILD_DIR}/merged.osm.pbf /home/$USER/data/AutoRouteServices/heigit/heygit_ids.txt"
+    MAVEN_OPTS="-XX:+UseParallelGC -XX:MaxRAMPercentage=90" mvn exec:java -Dexec.mainClass="com.autoroute.osm.ModifyOsmWays" -Dexec.args="$DATA_DIR/${BUILD_DIR}/merged.osm.pbf /home/$USER/data/AutoRouteServices/heigit/heygit_ids.txt $AERIAL_SURFACES" || { echo "ModifyOsmWays failed"; telegram-send "ModifyOsmWays merged $PROFILE failed $(hostname)"; exit 1; }
     cd "$DATA_DIR/${BUILD_DIR}"
 
     rm merged.osm.pbf
@@ -246,6 +268,12 @@ if [ "$PROFILE" = "match" ]; then
 else
 ~/disk/osrm-backend/build/osrm-extract --spatial-node-ids --location-dependent-data driving_side.geojson -p ${LUA_FILE} merged.osm.pbf || { echo "osrm-extract failed"; exit 1; }
 if [ ! -f "$TRAFFIC_CSV" ]; then echo "ERROR: traffic CSV not found: $TRAFFIC_CSV"; exit 1; fi
+# The traffic CSV covers the planet, the merged graph a few regions: keep only the lines whose two nodes are in the
+# graph (osrm-filter-traffic, same fork), so contract does not hold the whole planet's speeds in RAM. Same file name in a
+# subdir: the graph stores it (.osrm.datasource_names).
+MERGED_TRAFFIC="$PWD/traffic/$(basename "$TRAFFIC_CSV")"
+mkdir -p traffic
+~/disk/osrm-backend/build/osrm-filter-traffic -t $(nproc) "$TRAFFIC_CSV" merged.osrm "$MERGED_TRAFFIC" || { echo "osrm-filter-traffic failed"; exit 1; }
 
 # MLD (partition + customize) - replaced by CH below: CH routes ~1.6-1.8x faster per JNI call
 # (reports/osrm-jni-ffm/README.md). OsrmLib auto-detects the algorithm from the graph files.
@@ -257,7 +285,8 @@ if [ ! -f "$TRAFFIC_CSV" ]; then echo "ERROR: traffic CSV not found: $TRAFFIC_CS
 #~/disk/osrm-backend/build/osrm-customize merged.osrm $CUSTOMIZE_ARGS || echo "osrm-customize failed"
 
 # CH: the traffic CSV is applied at contract time.
-~/disk/osrm-backend/build/osrm-contract -t $(nproc) merged.osrm --segment-speed-file "$TRAFFIC_CSV" || echo "osrm-contract failed"
+~/disk/osrm-backend/build/osrm-contract -t $(nproc) merged.osrm --segment-speed-file "$MERGED_TRAFFIC" || echo "osrm-contract failed"
+rm -rf traffic
 fi
 
 rm *.pbf
