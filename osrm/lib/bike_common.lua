@@ -849,10 +849,8 @@ function BikeCommon.make_profile(cfg)
     local lanes = data.lanes and tonumber(data.lanes) or 0
 
     local surface = data.surface
-    -- not tracktype
-    if (not surface and data.highway ~= "tracktype") and (data.name or data.ref) and (lanes > 0 or data.maxspeed > 0) then
-      surface = "asphalt"
-    end
+    -- No guess here for a way without a surface: ModifyOsmWays wrote every surface AutoRoute knows
+    -- (OSMGraphMapper.surfaceForGraph), and the compact tiles call the rest unpaved.
 
     -- Check for NHS (major highways), HGV (truck traffic), and expressway tags
     local nhs = way:get_value_by_key("NHS")
@@ -1043,16 +1041,7 @@ function BikeCommon.make_profile(cfg)
         result.forward_speed = speed
         result.backward_speed = speed
       end
-    elseif (data.highway == "unclassified" and (((data.maxspeed >= 40 and data.maxspeed < 100) and not surface) or is_road_surface(surface))) then
-      -- allowed-but-unlisted surface (gravel) -> fall back to the highway speed (0 is preserved: truthy in Lua)
-      local road_speed = profile.surface_speeds[surface] or speed
-      -- Gravel takes the MIN of the paved-surface speed and the (possibly deliberately-lowered) highway
-      -- base, so a discouraged asphalt through-road stays slow instead of the asphalt surface raising it
-      -- back to default_speed. Road profile keeps the surface speed (unchanged).
-      if cfg.profile == "gravel" then road_speed = math.min(road_speed, speed) end
-      result.forward_speed = road_speed
-      result.backward_speed = road_speed
-    elseif (data.highway == "service" or data.highway == "tertiary") and (is_road_surface(surface)) then
+    elseif (data.highway == "unclassified" or data.highway == "service" or data.highway == "tertiary") and is_road_surface(surface) then
       -- allowed-but-unlisted surface (gravel) -> fall back to the highway speed (0 is preserved: truthy in Lua)
       local road_speed = profile.surface_speeds[surface] or speed
       -- Gravel takes the MIN of the paved-surface speed and the (possibly deliberately-lowered) highway
@@ -1252,8 +1241,8 @@ function BikeCommon.make_profile(cfg)
       -- gravel profile: gravel bikes are fine on an untagged rural road, so don't crush it to
       -- walking_speed (without this an UNTAGGED residential — no surface, no name, no bicycle tag — got
       -- ~walking speed and OSRM detoured around it, e.g. the missed left turn at 34.715932,33.073324).
-      -- For the ROAD profile a surface-less minimally-tagged road (no name/ref/lanes/maxspeed, so the
-      -- asphalt-default heuristic above did NOT fire, e.g. `source=bing` way 180885389) is almost always
+      -- For the ROAD profile a surface-less road (one OSMGraphMapper.surfaceForGraph did not call
+      -- paved, e.g. `source=bing` way 180885389) is almost always
       -- unpaved and must NOT be ridable — keep the original missing-surface walking fallback for it.
       local is_vehicle_road = data.highway == "residential" or data.highway == "unclassified"
           or data.highway == "tertiary" or data.highway == "secondary" or data.highway == "primary"

@@ -2,14 +2,18 @@
 
 ## Today
 
-`CompactTileBuilder.buildSurfaceMapFromWays` decides each way's surface in this order:
+`OSMGraphMapper` (AutoRoute) decides each way's surface once, for the OSRM graph (`surfaceForGraph`, written into the pbf
+by ModifyOsmWays), the compact tiles, the score and the traffic dump:
 1. the `surface` tag;
-2. otherwise `OSMGraphMapper.isGoodRoadSurface`, which checks `smoothness`, then the HeiGIT
-   paved list, then the tag heuristics in `getRoadSurfaceRating`;
-3. otherwise **UNPAVED**.
+2. the confident predictions of `surface_all.csv.gz` (`AerialSurfaces`): US ways from NAIP only, no footways or cycleways;
+3. a track without a surface tag is unpaved;
+4. `smoothness`, then the HeiGIT paved list, then the tag heuristics in `getRoadSurfaceRating`;
+5. otherwise **UNPAVED**.
 
-Tracks with no surface tag are always unpaved. This is deliberately pessimistic: calling a really
-unpaved road paved is the expensive mistake.
+Only the raw-tag checks of the gravel dump (isMappedGravel, hasRideableSurfaceTags, isUnpavedOrUnknownSurface) ask on purpose
+what a mapper recorded, not what the road is.
+
+The rest of this file is the plan it started from; the ways predicted from Esri images are not used.
 
 ## Goal
 

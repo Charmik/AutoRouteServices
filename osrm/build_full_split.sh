@@ -166,7 +166,7 @@ if [ "$PROFILE" = "match" ]; then
     # No traffic CSV: match.lua gives every way the same speed, so OSRM Match judges a transition by the GPS alone.
     TRAFFIC_CSV=""
     ROUTED_PORT=8010
-    # No ModifyOsmWays: it only adds surface=paved from heygit_ids.txt, and match.lua reads no surface tag.
+    # No ModifyOsmWays: it only adds surface tags, and match.lua reads no surface tag.
     PBF_SUFFIX=""
     # One continent extract per part (the smaller ones together), each extracted / partitioned / customized on its
     # own. Europe (33 GB) is cut in two by one `osmium extract` pass (cut_europe below) along the line in AutoRoute's
@@ -308,22 +308,14 @@ for i in $(seq 1 $NUM_PARTS); do
     fi
 done
 
-# Surfaces predicted from aerial images, US and Cyprus ways: ModifyOsmWays gets them for the parts with north america.
-# Usage: part_aerial_surfaces <part_number> (prints the file, or nothing when the part has no US roads)
-AERIAL_SURFACES="/home/$USER/data/AutoRouteServices/surface_ML/surface_all.csv.gz"
-part_aerial_surfaces() {
-    if [[ " ${PART_REGIONS[$1]} " == *" north-america-latest.osm.pbf "* ]]; then
-        echo "$AERIAL_SURFACES"
-    fi
-}
+# Surfaces predicted from aerial images: ModifyOsmWays gets them for every part and picks the ways itself
+# (AerialSurfaces), so the graph and the compact tiles agree.
 # Checked up front, as the traffic CSV: the downloads and merges before ModifyOsmWays take hours.
-if [ "$PROFILE" != "match" ] && [ "$FULL_MODE" != "skip" ]; then
-    for i in $(seq "$PART_FROM" "$PART_TO"); do
-        if [ -n "$(part_aerial_surfaces "$i")" ] && [ ! -s "$AERIAL_SURFACES" ]; then
-            echo "ERROR: aerial surfaces for part${i} not found: $AERIAL_SURFACES"
-            exit 1
-        fi
-    done
+AERIAL_SURFACES="/home/$USER/data/AutoRouteServices/surface_ML/surface_all.csv.gz"
+if [ "$PROFILE" != "match" ] && [ "$FULL_MODE" != "skip" ] && [ ! -s "$AERIAL_SURFACES" ]; then
+    echo "ERROR: aerial surfaces not found: $AERIAL_SURFACES"
+    telegram-send "OSRM $PROFILE build: aerial surfaces not found: $AERIAL_SURFACES $(hostname)"
+    exit 1
 fi
 
 mkdir -p ~/disk
@@ -436,7 +428,7 @@ if [ "$FULL_MODE" = "full" ] || [ "$FULL_MODE" = "merge" ]; then
             continue
         fi
         cd ~/disk/AutoRoute
-        MAVEN_OPTS="-XX:+UseParallelGC -Xmx150g" mvn exec:java -Dexec.mainClass="com.autoroute.osm.ModifyOsmWays" -Dexec.args="$DATA_DIR/planet-part${i}.osm.pbf /home/$USER/data/AutoRouteServices/heigit/heygit_ids.txt $(part_aerial_surfaces "$i")" || { telegram-send "ModifyOsmWays part${i} failed $(hostname)"; exit 1; }
+        MAVEN_OPTS="-XX:+UseParallelGC -Xmx150g" mvn exec:java -Dexec.mainClass="com.autoroute.osm.ModifyOsmWays" -Dexec.args="$DATA_DIR/planet-part${i}.osm.pbf /home/$USER/data/AutoRouteServices/heigit/heygit_ids.txt $AERIAL_SURFACES" || { telegram-send "ModifyOsmWays part${i} failed $(hostname)"; exit 1; }
         check_pbf_size "$DATA_DIR/planet-part${i}-modified.osm.pbf" ${PART_MODIFIED_MIN_GB[i]}
     done
 else

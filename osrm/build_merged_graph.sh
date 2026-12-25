@@ -149,14 +149,13 @@ else
 fi
 SAROV_SOURCE="volga-fed-district-latest.osm.pbf"
 
-# Surfaces predicted from aerial images, US and Cyprus ways: ModifyOsmWays gets them when a US extract is merged.
-AERIAL_SURFACES=""
-if [ "$MODE" != "skip" ] && [[ " ${REGIONS[*]} " == *" north-america/us"* || " ${REGIONS[*]} " == *" north-america-latest"* ]]; then
-    AERIAL_SURFACES="/home/$USER/data/AutoRouteServices/surface_ML/surface_all.csv.gz"
-    if [ ! -s "$AERIAL_SURFACES" ]; then
-        echo "ERROR: aerial surfaces not found: $AERIAL_SURFACES"
-        exit 1
-    fi
+# Surfaces predicted from aerial images: ModifyOsmWays always gets them and picks the ways itself (AerialSurfaces), so
+# the graph and the compact tiles agree.
+AERIAL_SURFACES="/home/$USER/data/AutoRouteServices/surface_ML/surface_all.csv.gz"
+if [ "$MODE" != "skip" ] && [ ! -s "$AERIAL_SURFACES" ]; then
+    echo "ERROR: aerial surfaces not found: $AERIAL_SURFACES"
+    telegram-send "OSRM $PROFILE build: aerial surfaces not found: $AERIAL_SURFACES $(hostname)"
+    exit 1
 fi
 
 # Downloads https://download.geofabrik.de/<region> to $DATA_DIR/<basename>, kept there for later `merge` runs.
