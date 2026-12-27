@@ -17,7 +17,8 @@ mkdir -p "$hooks" /home/charm/disk/tmp /home/charm/disk/heapdumps \
 install -m 755 "$here/ci-worker.sh" "$hooks/ci-worker.sh"
 rm -rf /home/charm/disk/ci-active   # old flag dir (CiPause), the flags live in /dev/shm/ci-active now
 
-# one flag name per runner: the hook copies live in each runner's own directory
+# one flag name per runner: the hook copies live in each runner's own directory. Backend runners only: the web
+# runners (rp-actions-runner, rp-deploy-runner) get no hooks, so routeplanner CI never freezes the worker.
 for runner in ar-actions-runner actions-runner; do
     dir=/home/charm/disk/$runner
     [ -d "$dir" ] || { echo "no $dir, skipped"; continue; }
