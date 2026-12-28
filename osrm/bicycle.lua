@@ -21,6 +21,12 @@ local cfg = {
   low_speed = LOW_SPEED,
   very_low_speed = VERY_LOW_SPEED,
 
+  -- Extra seconds for a turn between a trunk/primary and a service road that leaves it and comes back (ways tagged by
+  -- AutoRoute ServiceRoadTurns): stops dips like https://www.openstreetmap.org/way/124192216 off the A-180 trunk.
+  -- At a cycleway/footway the turn may lead to a quiet path, and 10 s already pushed the Larnaca cycleway route
+  -- onto the primary.
+  service_road_turn_penalties = { detour = 50, detour_at_path = 5 },
+
   -- Allowed-surface gate (verbatim body of the original is_road_surface).
   is_allowed_surface = function(surface)
     if not surface then

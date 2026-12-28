@@ -2039,6 +2039,15 @@ function BikeCommon.make_profile(cfg)
         local is_calm = (maxspeed > 0 and maxspeed <= 40)
         if is_calm then
           result.highway_turn_classification = 3
+        elseif cfg.service_road_turn_penalties then
+          -- Tiers 8 and 9: a service road off a trunk/primary and back, see service_road_turn_penalties.
+          -- A calm one (tier 3) keeps its tier and costs nothing extra.
+          local service_road_turn = way:get_value_by_key("routecycle:service_road_turn")
+          if service_road_turn == "detour" then
+            result.highway_turn_classification = 8
+          elseif service_road_turn == "detour_at_path" then
+            result.highway_turn_classification = 9
+          end
         end
       end
     end
@@ -2224,6 +2233,15 @@ function BikeCommon.make_profile(cfg)
         -- 500m loop. Normal turns (< cap) are unaffected.
         turn.duration = math.min(turn.duration, 600) -- increase more?
       end
+    end
+
+    -- After every cap above, so a fast road does not swallow it.
+    local service_tier = (source_is_highway and turn.target_highway_turn_classification)
+        or (target_is_highway and turn.source_highway_turn_classification)
+    if service_tier == 8 then
+      turn.duration = turn.duration + cfg.service_road_turn_penalties.detour
+    elseif service_tier == 9 then
+      turn.duration = turn.duration + cfg.service_road_turn_penalties.detour_at_path
     end
 
     -- Circulating inside a roundabout ring is continuous riding, not discrete turns
