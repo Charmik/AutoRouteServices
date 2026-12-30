@@ -92,6 +92,18 @@ server {
         proxy_pass_request_headers on;
     }
 
+    # A batch of a Garmin export import (GarminImportAPI): about 6 MB gzipped, past nginx's 1 MB default. The
+    # backend caps it at 16 MB unpacked itself.
+    location = /api/v1/activities/import/garmin {
+        client_max_body_size 20m;
+        proxy_pass http://routecycle_strava/api/v1/activities/import/garmin;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_pass_request_headers on;
+    }
+
     location /api/v1/activities {
         proxy_pass http://routecycle_strava/api/v1/activities;
         proxy_set_header Host $host;
